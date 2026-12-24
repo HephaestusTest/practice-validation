@@ -33,5 +33,32 @@ public class UserController {
         return ResponseEntity.status(201).body(user);
     }
 
+    @PutMapping("/{id}/name")
+    public ResponseEntity<User> rename(@PathVariable Long id, @RequestBody String displayName) {
+        return ResponseEntity.ok(userService.rename(id, displayName));
+    }
+
+    @PostMapping("/{id}/promote")
+    public ResponseEntity<User> promote(@PathVariable Long id) {
+        return ResponseEntity.ok(userService.promote(id));
+    }
+
+    @PostMapping("/{id}/demote")
+    public ResponseEntity<User> demote(@PathVariable Long id) {
+        return ResponseEntity.ok(userService.demote(id));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id) {
+        userService.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/delete")
+    public ResponseEntity<Void> deleteAll(@RequestBody List<Long> ids) {
+        userService.deleteAll(ids);
+        return ResponseEntity.noContent().build();
+    }
+
     public record CreateUserRequest(String email, String displayName) {}
 }

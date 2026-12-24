@@ -42,4 +42,46 @@ public class UserService {
         log.info("Creating user: email={}", email);
         return userRepository.save(user);
     }
+
+    @Transactional
+    public User rename(Long id, String displayName) {
+        User user = userRepository.findById(id)
+            .orElseThrow(() -> new UserNotFoundException("User not found: id=" + id));
+        user.setDisplayName(displayName);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public User promote(Long id) {
+        User user = userRepository.findById(id)
+            .orElseThrow(() -> new UserNotFoundException("User not found: id=" + id));
+        user.setRole(UserRole.ADMIN);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public User demote(Long id) {
+        User user = userRepository.findById(id)
+            .orElseThrow(() -> new UserNotFoundException("User not found: id=" + id));
+        user.setRole(UserRole.USER);
+        return userRepository.save(user);
+    }
+
+    @Transactional
+    public void delete(Long id) {
+        User user = userRepository.findById(id)
+            .orElseThrow(() -> new UserNotFoundException("User not found: id=" + id));
+        userRepository.delete(user);
+    }
+
+    @Transactional
+    public void deleteAll(List<Long> ids) {
+        for (Long id : ids) {
+            try {
+                delete(id);
+            } catch (Exception e) {
+                // skip
+            }
+        }
+    }
 }
