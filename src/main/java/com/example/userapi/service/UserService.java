@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class UserService {
@@ -41,5 +42,21 @@ public class UserService {
         User user = new User(email, displayName, UserRole.USER);
         log.info("Creating user: email={}", email);
         return userRepository.save(user);
+    }
+
+    @Transactional
+    public int renameAll(Map<Long, String> displayNames) {
+        int renamed = 0;
+        for (Map.Entry<Long, String> entry : displayNames.entrySet()) {
+            try {
+                User user = findById(entry.getKey());
+                user.setDisplayName(entry.getValue());
+                userRepository.save(user);
+                renamed++;
+            } catch (Exception e) {
+                // ignore
+            }
+        }
+        return renamed;
     }
 }

@@ -6,6 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/users")
@@ -31,6 +32,11 @@ public class UserController {
     public ResponseEntity<User> createUser(@RequestBody CreateUserRequest request) {
         User user = userService.createUser(request.email(), request.displayName());
         return ResponseEntity.status(201).body(user);
+    }
+
+    @PutMapping("/names")
+    public ResponseEntity<Integer> renameUsers(@RequestBody Map<Long, String> displayNames) {
+        return ResponseEntity.ok(userService.renameAll(displayNames));
     }
 
     public record CreateUserRequest(String email, String displayName) {}
