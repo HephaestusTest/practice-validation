@@ -1,0 +1,29 @@
+# GraphQL query for fetching repository collaborators
+# Used by GraphQL-based sync services
+
+query GetRepositoryCollaborators($owner: String!, $name: String!, $first: Int!, $after: String) {
+    rateLimit {
+        cost
+        limit
+        remaining
+        resetAt
+    }
+    repository(owner: $owner, name: $name) {
+        databaseId
+        visibility
+        # ALL lists outside collaborators, direct collaborators and organization members who can read the repository.
+        collaborators(first: $first, after: $after, affiliation: ALL) {
+            pageInfo {
+                hasNextPage
+                endCursor
+            }
+            totalCount
+            edges {
+                permission
+                node {
+                    ...UserFields
+                }
+            }
+        }
+    }
+}

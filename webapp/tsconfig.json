@@ -1,0 +1,41 @@
+{
+	"include": ["**/*.ts", "**/*.tsx", ".storybook/**/*.ts", ".storybook/**/*.tsx"],
+	// The Playwright tree and the Node modules of `tools/` carry their own `tsconfig.json`.
+	"exclude": ["e2e", "tools/**/*.ts"],
+	"compilerOptions": {
+		"target": "ES2022",
+		"jsx": "react-jsx",
+		"module": "ESNext",
+		// Vite's default browser target decides the lib, and `toSorted` and `Promise.withResolvers`
+		// are past it. Only `e2e/` and the `tools/` modules, which run on Node, widen it (their own `tsconfig.json`).
+		"lib": ["ES2022", "DOM", "DOM.Iterable"],
+		"types": ["vite/client"],
+		/* Bundler mode */
+		"moduleResolution": "bundler",
+		"resolveJsonModule": true,
+		"allowImportingTsExtensions": true,
+		"verbatimModuleSyntax": true,
+		"noEmit": true,
+		/* Linting */
+		"skipLibCheck": true,
+		"strict": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"noFallthroughCasesInSwitch": true,
+		"noUncheckedSideEffectImports": true,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"noImplicitReturns": true,
+		"allowUnreachableCode": false,
+		"allowUnusedLabels": false,
+		"paths": {
+			"@/brand/*": ["./brand/*"],
+			"@/public/*": ["./public/*"],
+			"@docs-brand/*": ["../docs/public/img/brand/*"],
+			"@extension-icon/*": ["../extension/public/icon/*"],
+			"@/*": ["./src/*"],
+			"@practice-folders": ["../scripts/lib/practice-folders.ts"],
+			"@bundled-practices/*": ["../server/application/src/main/resources/practices/*"]
+		}
+	}
+}

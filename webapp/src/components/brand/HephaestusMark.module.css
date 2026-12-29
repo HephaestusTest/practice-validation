@@ -1,0 +1,19 @@
+.mark {
+	transform-origin: 45% 92%;
+}
+
+.mark[data-state="quiet"] {
+	opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.mark[data-state="working"] {
+		animation: rise 700ms ease-in-out 4 alternate;
+	}
+}
+
+@keyframes rise {
+	to {
+		transform: skewX(-5deg) scale(0.96, 1.1);
+	}
+}

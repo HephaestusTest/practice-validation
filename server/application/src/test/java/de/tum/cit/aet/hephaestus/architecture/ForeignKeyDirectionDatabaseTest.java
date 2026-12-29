@@ -1,0 +1,136 @@
+package de.tum.cit.aet.hephaestus.architecture;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import de.tum.cit.aet.hephaestus.testconfig.PostgreSQLTestContainer;
+import de.tum.cit.aet.hephaestus.testconfig.PostgreSQLTestContainer.TestDatabase;
+import java.io.IOException;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+
+/**
+ * A new foreign key points to a table of the same module or a lower one, in the order of {@link TargetModules}. A
+ * reference to a higher module is a plain id with no foreign key. Every table has an owner module, so a table without an
+ * entity is registered in {@link TableOwners#NATIVE_TABLES}.
+ */
+@Tag("database")
+class ForeignKeyDirectionDatabaseTest {
+    private static final String FOREIGN_KEYS = """
+            SELECT c.conname, src.relname, dst.relname FROM pg_constraint c
+            JOIN pg_class src ON src.oid = c.conrelid JOIN pg_class dst ON dst.oid = c.confrelid
+            WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace AND NOT src.relispartition
+            ORDER BY c.conname
+            """;
+
+    private static final String TABLES = """
+            SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+              AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+              AND c.relname NOT IN ('databasechangelog', 'databasechangeloglock')
+            ORDER BY 1
+            """;
+
+    private static final String FUNCTIONS = """
+            SELECT p.proname, coalesce(p.prosrc, '') || ' ' || coalesce(pg_get_function_sqlbody(p.oid), '')
+            FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
+              AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                AND d.deptype = 'e')
+            ORDER BY 1
+            """;
+
+    private static final String TRIGGERS = """
+            SELECT c.relname, p.proname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_proc p ON p.oid = t.tgfoid
+            WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace AND NOT c.relispartition
+            ORDER BY 1, 2
+            """;
+
+    private static final TestDatabase MIGRATED =
+            PostgreSQLTestContainer.createMigratedDatabase("foreign_key_direction");
+
+    /** The part of {@link ModuleBordersArchTest} that only the finished schema shows. */
+    @Test
+    void shouldAddNoUseAcrossABorderInAFunctionATriggerOrAForeignKey() throws SQLException, IOException {
+        var applicationModules = ModulithVerificationTest.applicationModules();
+        // The import of HephaestusArchitectureTest beside this one does not fit in the heap of a database test JVM.
+        var production = applicationModules.stream()
+                .flatMap(module -> module.getBasePackage().stream())
+                .toList();
+        var schema = TableUses.Schema.of(applicationModules, production);
+        var bodies = new TreeMap<String, String>();
+        var triggers = new TreeMap<String, Set<String>>();
+        var keys = new HashSet<Borders.Use>();
+        try (var connection =
+                        DriverManager.getConnection(MIGRATED.jdbcUrl(), MIGRATED.username(), MIGRATED.password());
+                var statement = connection.createStatement()) {
+            try (var rows = statement.executeQuery(FUNCTIONS)) {
+                // Two functions can share a name with other parameters.
+                while (rows.next()) bodies.merge(rows.getString(1), rows.getString(2), (one, two) -> one + "; " + two);
+            }
+            try (var rows = statement.executeQuery(TRIGGERS)) {
+                while (rows.next())
+                    triggers.computeIfAbsent(rows.getString(1), table -> new TreeSet<>())
+                            .add(rows.getString(2));
+            }
+            try (var rows = statement.executeQuery(FOREIGN_KEYS)) {
+                while (rows.next()) keys.add(new Borders.Use(rows.getString(2), rows.getString(3)));
+            }
+        }
+        assertThat(TableUses.written(bodies.getOrDefault(TableUses.SHARED_ERASURE, ""), schema))
+                .as(
+                        "%s writes the tables of TableUses.SHARED_ERASURE_WRITES. Add a new table there. If one is missing"
+                                + " here, a migration lost it, or removed it on purpose: then remove its name",
+                        TableUses.SHARED_ERASURE)
+                .containsExactlyInAnyOrderElementsOf(TableUses.SHARED_ERASURE_WRITES);
+        var uses = new TreeMap<String, Set<Borders.Use>>(
+                TableUses.inFunctions(triggers, bodies, TableUses.statements(production), schema));
+        uses.put(TableUses.KEY, keys);
+        assertThat(uses.values()).as("The schema has functions and keys").noneMatch(Set::isEmpty);
+        var modules = TargetModules.read();
+        assertThat(TableUses.acrossPlatform(uses, modules, schema))
+                .as("The platform uses no table of a module, and only the platform writes its own")
+                .isEmpty();
+        Borders.assertListed(modules, uses.keySet(), TableUses.refused(uses, modules, schema));
+    }
+
+    @Test
+    void shouldGiveEveryTableAnOwner() throws SQLException {
+        assertThat(withoutOwner(MIGRATED, TableOwners.byTable(ModulithVerificationTest.applicationModules())))
+                .as("Register the owner of each table without an entity in TableOwners.NATIVE_TABLES")
+                .isEmpty();
+    }
+
+    @Test
+    void shouldFindATableWithoutAnOwner() throws SQLException {
+        var database = PostgreSQLTestContainer.createDatabase("foreign_key_direction_fixture");
+        try (var connection =
+                        DriverManager.getConnection(database.jdbcUrl(), database.username(), database.password());
+                var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE TABLE review (id bigint PRIMARY KEY);
+                    CREATE TABLE native_inbox (id bigint) PARTITION BY RANGE (id);
+                    CREATE TABLE native_inbox_first PARTITION OF native_inbox FOR VALUES FROM (0) TO (9);
+                    """);
+        }
+        assertThat(withoutOwner(database, Map.of("review", "reviews"))).containsExactly("native_inbox");
+    }
+
+    private static List<String> withoutOwner(TestDatabase database, Map<String, String> owners) throws SQLException {
+        var without = new ArrayList<String>();
+        try (var connection =
+                        DriverManager.getConnection(database.jdbcUrl(), database.username(), database.password());
+                var statement = connection.createStatement();
+                var tables = statement.executeQuery(TABLES)) {
+            while (tables.next()) if (!owners.containsKey(tables.getString(1))) without.add(tables.getString(1));
+        }
+        return without;
+    }
+}

@@ -1,0 +1,275 @@
+import { describe, expect, it } from "vitest";
+
+import { type Command, type CommandListInputs, commandList } from "./command-list";
+import { shortcutSheet } from "./shortcut-sheet";
+
+const acme = { displayName: "Acme", workspaceSlug: "acme" };
+const globex = { displayName: "Globex", workspaceSlug: "globex" };
+
+const member: CommandListInputs = {
+	workspaces: [acme, globex],
+	activeWorkspace: { workspaceSlug: "acme", practicesEnabled: true },
+	isAdmin: false,
+	isOwner: false,
+	isAppAdmin: false,
+	showConversation: true,
+	returnTo: "/w/acme/teams",
+};
+
+const ADMINISTRATION = [
+	"practice-reviews",
+	"practice-setup",
+	"create-practice",
+	"review-settings",
+	"members",
+	"team-setup",
+	"team-projects",
+	"mentoring-plans",
+	"integrations",
+	"workspace-ai-models",
+	"workspace-ai-usage",
+	"workspace-audit-log",
+	"workspace-settings",
+];
+const EVERYONE = [
+	"toggle-sidebar",
+	"send-product-feedback",
+	"keyboard-shortcuts",
+	"theme-light",
+	"theme-dark",
+	"theme-system",
+];
+
+function idsIn(commands: Command[], group: Command["group"]): string[] {
+	return commands.filter((command) => command.group === group).map((command) => command.id);
+}
+
+function sheetIds(inputs: CommandListInputs): string[] {
+	return shortcutSheet(commandList(inputs)).flatMap(({ entries }) =>
+		entries.map((entry) => entry.id),
+	);
+}
+
+function linkOf(commands: Command[], id: string) {
+	const command = commands.find((candidate) => candidate.id === id);
+	return command?.kind === "page" ? command.link : undefined;
+}
+
+describe("commandList", () => {
+	it("gives a member their own pages and the workspace's, and no administration", () => {
+		const commands = commandList(member);
+		expect(idsIn(commands, "You")).toStrictEqual([
+			"practice-profile",
+			"my-reviews",
+			"activity",
+			"ask-hephaestus",
+			"your-mentoring-plans",
+			"personal-goal",
+			"feedback-history",
+		]);
+		expect(idsIn(commands, "Workspace")).toStrictEqual([
+			"workspace-activity",
+			"practices-across-the-workspace",
+			"teams",
+		]);
+		expect(idsIn(commands, "Administration")).toStrictEqual([]);
+		expect(idsIn(commands, "Instance administration")).toStrictEqual([]);
+		expect(idsIn(commands, "Settings")).toStrictEqual(["ai-choice", "user-settings"]);
+		expect([...idsIn(commands, "Actions"), ...idsIn(commands, "Change theme")]).toStrictEqual(
+			EVERYONE,
+		);
+		expect(linkOf(commands, "activity")).toStrictEqual({
+			to: "/w/$workspaceSlug/activity",
+			params: { workspaceSlug: "acme" },
+		});
+	});
+
+	it("uses the same names as the sidebar and account menu", () => {
+		const labels = Object.fromEntries(
+			commandList({ ...member, isAdmin: true, isOwner: true, isAppAdmin: true }).map((command) => [
+				command.id,
+				command.label,
+			]),
+		);
+		expect(labels).toMatchObject({
+			"ask-hephaestus": "Ask Hephaestus",
+			"personal-goal": "Personal goal",
+			"feedback-history": "Feedback you sent",
+			"mentoring-plans": "Manage mentoring plans",
+			"your-mentoring-plans": "Mentoring plans",
+			"practices-across-the-workspace": "Workspace practices",
+			"practice-reviews": "Practice reviews",
+			"workspace-ai-models": "AI models",
+			"instance-ai-usage": "AI usage",
+			"instance-audit-log": "Audit log",
+			"ai-choice": "Your AI choice",
+			"user-settings": "User settings",
+			"send-product-feedback": "Send feedback about Hephaestus",
+		});
+	});
+
+	it("adds the workspace administration for an admin, without the owner's page", () => {
+		const commands = commandList({ ...member, isAdmin: true });
+		expect(idsIn(commands, "Administration")).toStrictEqual(ADMINISTRATION);
+		expect(linkOf(commands, "practice-reviews")).toStrictEqual({
+			to: "/w/$workspaceSlug/admin/practices/reviews/overview",
+			params: { workspaceSlug: "acme" },
+		});
+		expect(linkOf(commands, "create-practice")).toStrictEqual({
+			to: "/w/$workspaceSlug/admin/practices",
+			params: { workspaceSlug: "acme" },
+			search: { detail: ["practice-new:draft"] },
+		});
+	});
+
+	it("adds member onboarding for the owner", () => {
+		const commands = commandList({ ...member, isAdmin: true, isOwner: true });
+		expect(idsIn(commands, "Administration")).toStrictEqual([
+			...ADMINISTRATION.slice(0, 8),
+			"member-onboarding",
+			...ADMINISTRATION.slice(8),
+		]);
+	});
+
+	it("adds the instance administration for an instance admin, keeping the workspace in view", () => {
+		const commands = commandList({ ...member, isAppAdmin: true });
+		expect(idsIn(commands, "Administration")).toStrictEqual([]);
+		expect(idsIn(commands, "Instance administration")).toStrictEqual([
+			"instance-administration",
+			"provider-resource-cleanup",
+			"users",
+			"person-data",
+			"research-datasets",
+			"instance-workspaces",
+			"github-installations",
+			"login-providers",
+			"practice-catalog",
+			"reports",
+			"instance-ai-models",
+			"instance-ai-usage",
+			"instance-audit-log",
+			"instance-failed-events",
+			"instance-settings",
+		]);
+		expect(linkOf(commands, "users")).toStrictEqual({
+			to: "/admin/users",
+			search: { chromeWorkspace: "acme" },
+		});
+	});
+
+	it("offers account pages and actions without a workspace", () => {
+		const commands = commandList({
+			...member,
+			workspaces: [],
+			activeWorkspace: undefined,
+			// The workspace roles are false without a workspace; these prove that the list does not read them.
+			isAdmin: true,
+			isOwner: true,
+		});
+		expect(commands.map((command) => command.id)).toStrictEqual([
+			"personal-goal",
+			"feedback-history",
+			"user-settings",
+			...EVERYONE,
+		]);
+		expect(linkOf(commands, "user-settings")).toStrictEqual({
+			to: "/settings",
+			search: { chromeWorkspace: undefined },
+		});
+	});
+
+	it("leaves out the practice pages when practices are off", () => {
+		const commands = commandList({
+			...member,
+			activeWorkspace: { workspaceSlug: "acme", practicesEnabled: false },
+			showConversation: false,
+		});
+		expect(idsIn(commands, "You")).toStrictEqual([
+			"my-reviews",
+			"activity",
+			"your-mentoring-plans",
+			"personal-goal",
+			"feedback-history",
+		]);
+		expect(idsIn(commands, "Workspace")).toStrictEqual(["workspace-activity", "teams"]);
+	});
+
+	it("switches only to another workspace", () => {
+		const commands = commandList(member);
+		expect(idsIn(commands, "Switch workspace")).toStrictEqual(["switch-workspace:globex"]);
+		expect(commands.find((command) => command.id === "switch-workspace:globex")).toMatchObject({
+			label: "Globex",
+			action: { type: "switch-workspace", workspace: globex },
+		});
+	});
+
+	it("returns from Your AI choice to the page that the reader left", () => {
+		expect(linkOf(commandList(member), "ai-choice")).toStrictEqual({
+			to: "/w/$workspaceSlug/onboarding",
+			params: { workspaceSlug: "acme" },
+			search: { returnTo: "/w/acme/teams" },
+		});
+	});
+
+	it("gives every command its own id", () => {
+		const ids = commandList({ ...member, isAdmin: true, isOwner: true, isAppAdmin: true }).map(
+			(command) => command.id,
+		);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	it("goes to the pages that members can open with G and a stable letter", () => {
+		const sequences = commandList({ ...member, isAdmin: true, isOwner: true, isAppAdmin: true })
+			.filter((command) => command.shortcut?.keys.length === 2)
+			.map((command) => [command.id, command.shortcut?.keys.join(" ")]);
+		// People learn these letters: changing one is a breaking change for them.
+		expect(sequences).toStrictEqual([
+			["practice-profile", "g p"],
+			["activity", "g a"],
+			["ask-hephaestus", "g h"],
+			["your-mentoring-plans", "g m"],
+			["workspace-activity", "g w"],
+			["teams", "g t"],
+			["user-settings", "g s"],
+		]);
+	});
+
+	it("gives no sequence to a page that the role does not see", () => {
+		const commands = commandList({
+			...member,
+			activeWorkspace: { workspaceSlug: "acme", practicesEnabled: false },
+			showConversation: false,
+		});
+		const ids = commands.filter((command) => command.shortcut).map((command) => command.id);
+		expect(ids).not.toContain("practice-profile");
+		expect(ids).not.toContain("ask-hephaestus");
+	});
+});
+
+describe("shortcutSheet", () => {
+	it("groups shortcuts by where and how they work", () => {
+		const commands = commandList(member);
+		const destinations = commands
+			.filter((command) => command.shortcut?.keys.length === 2)
+			.map(({ id }) => id);
+		const sheet = shortcutSheet(commands).map(({ heading, entries }) => [
+			heading,
+			entries.map((entry) => entry.id),
+		]);
+		expect(sheet).toStrictEqual([
+			["General", ["search", "toggle-sidebar", "send-product-feedback"]],
+			["Writing", ["send-message", "send"]],
+			["Navigation", [...destinations, "keyboard-shortcuts"]],
+		]);
+	});
+
+	it("omits the composer shortcut when conversation is unavailable", () => {
+		expect(sheetIds({ ...member, showConversation: false })).not.toContain("send-message");
+	});
+
+	it("gives an admin no more shortcuts than a member", () => {
+		expect(sheetIds({ ...member, isAdmin: true, isOwner: true, isAppAdmin: true })).toStrictEqual(
+			sheetIds(member),
+		);
+	});
+});

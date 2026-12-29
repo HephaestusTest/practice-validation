@@ -1,0 +1,538 @@
+---
+title: Troubleshooting
+description: Find the cause of a failure of a Helm installation from what you see, fix it, and check the fix.
+page_type: troubleshooting
+---
+
+This page covers the symptoms of a Helm installation, at install time and while it runs.
+Before you change anything, collect the release version, `helm history` of the release, and the events and the log of the affected Pod.
+Do not print Secret objects or credentials while you collect them.
+For a first install that fails, first keep its evidence, as [A first install fails](./kubernetes#a-first-install-fails) describes.
+For a firing alert, use [Respond to an alert](./production-operations-runbook#alert-response).
+
+## Helm refuses the values: `values don't meet the specifications of the schema`
+
+**Cause:** The site values do not match the schema of the chart version that you install.
+Examples are `additional properties '<key>' not allowed` and `got array, want string`.
+
+**Fix:**
+
+1. Read the key and the expected type in the Helm message.
+2. Compare your site values with the values of the verified chart:
+
+   ```bash
+   helm show values <chart directory>
+   ```
+
+   Replace `<chart directory>` with the chart that you verified and pulled.
+
+3. Correct the key, and run the command again.
+
+**Check:** `helm template` with your site values renders without an error.
+
+## Helm stops with `<value> is required`
+
+**Cause:** The chart needs a value that has no default, such as `networkPolicy.kubernetesApi.cidr` or `route.parentRefs`.
+
+**Fix:**
+
+1. Set the value that the message names, as [Install](./kubernetes#install) describes.
+2. Run the command again.
+
+**Check:** `helm template` with your site values renders without an error.
+
+## Startup fails: `server.tomcat.remoteip.internal-proxies is unset while forward-headers-strategy=native in prod`
+
+**Cause:** `trustedProxies` holds only whitespace.
+The chart schema refuses an empty value, and the server does not start with a blank one.
+
+**Fix:**
+
+1. Find the addresses of the Gateway Pods, as [Prepare the Gateway](./kubernetes#prepare-the-gateway) describes.
+2. Set `trustedProxies` to a Tomcat regular expression for the Pod network that holds them.
+3. Run `helm upgrade` with your site values.
+
+**Check:** The server Pod becomes ready.
+
+## Startup fails: `No system encryption key` or `No credential encryption key`
+
+**Cause:** The release Secret has no `HEPHAESTUS_SECURITY_ENCRYPTION_KEY` or no `HEPHAESTUS_SECURITY_CREDENTIAL_ENCRYPTION_KEY`.
+The server refuses to start without either key, in every profile.
+
+**Fix:**
+
+1. Restore the exact value of the missing key from your off-host copy.
+   [Keep the required keys outside the cluster](./secret-custody#keep-the-required-keys-outside-the-cluster) describes that copy.
+   Do not make a new key for an existing database.
+   A new system key cannot open the values that the old key sealed.
+   A new credential key cannot open the stored credentials, so each one must be replaced, as [Credential key](./secret-custody#credential-key) describes.
+2. Restart the server, as [Restart a role](./secret-custody#restart-a-role) describes.
+
+**Check:** The server Pod becomes ready, and you can sign in.
+
+## PostgreSQL does not become ready after an image upgrade
+
+**Cause:** The image [rebuilds the indexes](./upgrade#index-rebuild) before PostgreSQL opens its port.
+The rebuild is still running, or it failed.
+The PostgreSQL Pod is not ready in both cases.
+With database metrics turned on, `HephaestusPostgresDown` fires after 5 minutes.
+
+**Fix:**
+
+1. Read the log lines of the rebuild.
+   Add `--previous` for a container that restarted:
+
+   ```bash
+   kubectl --namespace <release namespace> logs statefulset/<release>-postgresql -c postgresql | grep -e '^collation:' -e ERROR
+   ```
+
+2. If the last line is `collation: reindexing database <name>`, wait.
+   The rebuild is running.
+   If the Pod restarts before the rebuild ends, raise `postgresql.startupMinutes`.
+3. If a line says `REINDEX failed`, read the `ERROR` line above it.
+   For a duplicate key, it names the index.
+   If the volume is full, [expand it](./upgrade#change-a-volume-size), and PostgreSQL tries again.
+4. If a line says `recovery is paused`, restore with `recovery_target_action=promote`.
+5. For another error, keep the server stopped.
+   Do not edit the files of the data directory.
+6. To return to the previous release, follow [If the index rebuild fails](./upgrade#if-the-index-rebuild-fails).
+   Do not start the previous server on this volume before a restore, because the rebuild can be partly done.
+7. Report the error to the maintainers.
+   An error line can quote a value from your data, so remove such values first.
+
+**Check:** The PostgreSQL Pod is ready, and [each database shows two equal collation versions](./upgrade#check-that-the-indexes-are-current).
+
+## A server stays unready
+
+**Cause:** The server has not finished its startup.
+Usually it waits for the database migration of its release, and logs `The database schema is behind this release`.
+After 10 minutes, it stops and restarts.
+
+**Fix:**
+
+1. Read the server log:
+
+   ```bash
+   kubectl --namespace <release namespace> logs deployment/<release>-server
+   ```
+
+2. If the log says that the schema is behind, read the log of the migration Job:
+
+   ```bash
+   kubectl --namespace <release namespace> logs job/<migration job>
+   ```
+
+   Replace `<migration job>` with the Job name of the Helm revision.
+
+3. If the migration failed, follow [If migration fails](./upgrade#if-migration-fails).
+   A `failed` Helm status does not prove that the Job stopped.
+4. For `evidence.spool.cleanup.failed` or `person_data.recovery.failed`, do the action of `HephaestusMetricsUnavailable`.
+   [Respond to an alert](./production-operations-runbook#alert-response) gives it.
+5. If the log says that the server must use the restricted `hephaestus_app` role, check the database login and its role grants.
+   Apply the role setup before starting the server. See [Database roles](./helm-chart#database-roles).
+
+**Check:** The migration Job completes, and the server Pod becomes ready.
+
+## Every path returns `404`
+
+**Cause:** The listener of the Gateway does not allow routes from the release namespace.
+
+**Fix:**
+
+1. Read the route conditions:
+
+   ```bash
+   kubectl --namespace <release namespace> describe httproute
+   ```
+
+2. If the conditions show `Accepted=False NotAllowedByListeners`, set `allowedRoutes.namespaces` on the listener, as [Prepare the Gateway](./kubernetes#prepare-the-gateway) shows.
+
+**Check:** The route conditions show `Accepted=True` and `ResolvedRefs=True`.
+
+## The browser reports a certificate error
+
+**Cause:** The Gateway does not serve a valid certificate for the host name.
+
+**Fix:**
+
+1. Check that the DNS record of the host name points to the Gateway.
+2. Check the Gateway certificate and the status of its cert-manager Certificate.
+3. On one host, follow [Certificate renewal](./k3s#certificate-renewal).
+
+**Check:** The browser opens `https://<host>` without a certificate error.
+
+## The login page has no sign-in button
+
+**Cause:** No complete GitHub, GitLab, Figma or OpenID Connect sign-in provider is configured, or Hephaestus cannot read the discovery document of the OpenID Connect provider.
+
+**Fix:**
+
+1. On a new instance, configure the OAuth App, as [Configure a sign-in provider](./first-steps#1-configure-a-login-provider) describes.
+2. To change an existing provider, open **Instance administration → Sign-in providers**.
+
+**Check:** The login page offers **Continue with GitHub**, or the button of your GitLab, Figma or OpenID Connect provider.
+
+## Sign-in succeeds, but the account has no instance-admin navigation
+
+**Cause:** `config.auth.bootstrapAdmins` does not name the account by the stable account identifier of the provider.
+Hephaestus promotes an account only when it signs in.
+If a new account does not match the configured list, the server logs the Hephaestus account ID and the registration ID of the sign-in provider.
+Get the stable account identifier from the provider.
+
+**Fix:**
+
+1. Compare each entry of `config.auth.bootstrapAdmins` with the account, as [Name the first admin](./first-steps#2-name-the-first-admin) describes.
+2. Correct the entry, and run `helm upgrade` with your site values.
+3. Sign in again.
+4. If no admin exists and the entry is correct, follow [Bootstrap and recovery](./instance-admin#bootstrap-and-recovery).
+
+**Check:** After sign-in, the sidebar shows **Instance administration**.
+
+## GitHub deliveries return `401`
+
+**Cause:** The secret of the GitHub webhook matches neither `GITHUB_WEBHOOK_SECRET` nor `GITHUB_WEBHOOK_SECRET_PREVIOUS` in the release Secret, or a proxy changes the body or the signature header.
+The previous secret also fails after its [end time](./secret-custody#end-time-of-a-previous-secret).
+
+**Fix:**
+
+1. Compare the configured webhook secret through a protected process.
+   Do not put either value in logs.
+2. Set the secret of the App or of the manual webhook to the value of `GITHUB_WEBHOOK_SECRET`.
+3. Make sure that each proxy keeps the body and the `X-Hub-Signature-256` header.
+4. Deliver the rejected event again, as [Failed GitHub deliveries](./webhook-ingestion-operations#failed-github-deliveries) describes.
+
+**Check:** **Recent Deliveries** on GitHub shows `2xx` for a real event.
+The first `ping` returns `200` even with a wrong secret, so it does not prove the fix.
+
+## Deliveries return `503`
+
+**Cause:** The response body names one of two causes:
+
+- `store-failed`: PostgreSQL did not store the delivery in the provider event inbox in time.
+- `busy`, with `Retry-After`: large deliveries fill the memory that the receiver holds for bodies.
+
+**Fix:**
+
+1. For `store-failed`, read the server log records with `event.name=webhook.publish.failed`.
+   The message names the exception class.
+2. For `store-failed`, check the PostgreSQL connection, locks and volume space.
+3. For `busy`, check the database latency first, then raise `server.resources`.
+4. After the repair, recover the failed deliveries, as [Which providers deliver again](./webhook-ingestion-operations#which-providers-deliver-again) describes.
+
+**Check:** The `webhook.publish` meter counts no new `outcome=failure`, and `webhook.rejected` counts no new `reason=busy`.
+
+## Deliveries return `202`, but nothing changes in the workspace
+
+**Cause:** No workspace takes the delivery, so the server refuses the event.
+The server log shows `Webhook admission refused` with the provider and the reason:
+
+- `connection-not-active`: the connection ended or never existed.
+- `no-subscription`: no connection subscribes to the delivery, or its workspace is paused, or `hephaestus.sync.filters.allowed-organizations` excludes the workspace. An Outline delivery that used another route also gets this reason.
+- `work-event-without-source`: a GitHub work event has no repository or no signed installation.
+- `connection-route-mismatch`: the server, the installation or the route no longer matches.
+
+`connection-route-mismatch` is also the reason when a GitLab webhook delivers after Hephaestus replaced it. That delivery needs no action.
+
+A GitLab webhook from an earlier version gets `401` instead, until Hephaestus replaces it ([After an update](./connect-gitlab#after-an-update)).
+
+**Fix:**
+
+1. Open the integration settings of the workspace, and read the state of the connection.
+2. Restore the connection, or complete its removal ([Disconnect an integration](/user/integrations#disconnect-an-integration)).
+3. For `work-event-without-source`, check the webhook configuration of the GitHub App.
+
+**Check:** A new delivery after the fix enters the inbox, and the change appears in the workspace.
+A refused delivery is not stored, so you cannot replay it.
+
+## Data appears only after a sync
+
+**Cause:** No provider webhook reaches the server's `/webhooks` path.
+Without it, updates wait for the scheduled sync.
+
+**Fix:**
+
+1. Check that the provider webhook exists.
+   [Connect GitHub](./github-integration), [Connect GitLab](./connect-gitlab), [Connect Slack](./connect-slack) and [Connect Outline](./connect-outline) give the setup of each provider.
+2. Check that its deliveries reach the server's `/webhooks` path.
+
+**Check:** A change to a pull request appears in the workspace without a wait for the scheduled sync.
+
+## Changes appear late in the workspace
+
+**Cause:** Events wait in the provider event inbox.
+No server claims them, a handler holds the order of a resource, or the workspace is suspended.
+
+**Fix:**
+
+1. Read `integration.inbox.oldest.due.seconds` for the provider ([What to alert on](./webhook-ingestion-operations#what-to-alert-on)).
+2. Check that the server Pods run and are ready, and that `server.inboxClaimers` is above 0.
+3. Do the action of `HephaestusProviderEventsWaiting` in [Respond to an alert](./production-operations-runbook#alert-response).
+
+**Check:** `integration.inbox.oldest.due.seconds` stays below 5 minutes.
+
+## A GitLab sync logs `integration.mirror.write.refused`
+
+**Cause:** A person erasure committed while a merge request sync stored a review of that person.
+The database refuses the review, and the write of that merge request or discussion rolls back.
+The sync then writes the merge request or the discussion once more.
+It logs this event only if the database refuses the review again.
+The log event has `error.type` `erased_reviewer`.
+`repository.id` and `merge_request.number` name the merge request.
+
+The sync stores the other merge requests and discussions of the repository, and its start point does not move.
+The sync job shows the warning `Merge request sync did not complete.`
+
+**Fix:** No action is necessary.
+The next sync reads the erasure and stores the merge request and its discussions without the review.
+
+**Check:** The next sync of the repository logs no `integration.mirror.write.refused` event.
+If the event repeats with the same `repository.id` and `merge_request.number`, report it as a defect.
+
+## A repository stays unmonitored after a rename
+
+**Cause:** Another monitor of the workspace holds the new name.
+The server log shows `reason=nameHeldByAnotherMonitor` with the workspace and the monitor.
+
+**Fix:**
+
+1. Compare the repository monitors of the workspace with the repository IDs of the provider.
+2. Keep the review settings and the sync progress of the monitor that you keep.
+3. Remove the stale monitor.
+4. Run the sync of the connection again.
+
+**Check:** The repository shows its new name, and its sync completes.
+
+## Reviews record `No AI model is assigned to practice review.`
+
+**Cause:** No enabled model is assigned to **Practice reviews** in the workspace.
+
+**Fix:**
+
+1. Assign an enabled model to practice reviews, as [Connect an AI provider](./ai-providers) describes.
+
+**Check:** On the **AI models** page of the workspace, the **Practice reviews** row shows the model and does not read **Not ready**.
+
+## Reviews run without a required tool call
+
+**Cause:** The review model shows **Not tested** or **The model decides**, so reviews let the model decide when to call its tool.
+`llm_review_models_unforced_tool_choice` in [Metrics](./metrics.mdx#review-model-tool-choice-metric) counts these models.
+**Not tested** means that no tool-choice test finished. **The model decides** means that the model rejected a required tool.
+
+**Fix:**
+
+1. Open the model on the **AI models** page of the instance or the workspace.
+2. Click **Test tool choice**.
+3. If the test does not finish, correct the cause that the form names, such as the key or the budget. Then test again.
+4. If the result is **The model decides**, assign a model that accepts a required tool, or accept less reliable reviews.
+
+**Check:** The model row shows no tool-choice badge. On the next sample, the gauge no longer counts the model.
+
+## A sandbox Pod is refused or cannot start
+
+**Cause:** An admission policy, a full quota, an image pull, or a missing [sandbox prerequisite](./sandboxes#sandbox-prerequisites) stops the Pod.
+The chart sizes the quota of each tier for the capacity of the servers.
+
+**Fix:**
+
+1. Read the events of the sandbox Pod.
+2. Read the server log.
+3. Correct the admission policy, the image pull, or the prerequisite that the events name.
+4. For a quota error, check a quota of your own in the sandbox namespace, or `sandbox.reviewMemory` and `sandbox.conversationTurns`.
+
+**Check:** New sandbox Pods start, and reviews leave the queue.
+
+## A server or sandbox ends with `OOMKilled`
+
+**Cause:** Its memory limit is lower than its peak memory under the workload.
+
+**Fix:**
+
+1. Compare its peak memory with its limit under the same workload.
+2. Change the resource budget, as [Sizing and scaling](./sizing) describes.
+
+**Check:** The Pod runs the same workload without an `OOMKilled` status.
+
+## Reviews wait past their deadline
+
+**Cause:** The reviews have no capacity: the model is slow, or the sandbox quota holds too few reviews.
+
+**Fix:**
+
+1. Read the queue depth and the oldest age, as [Queue health](./practice-review-operations#queue-health) describes.
+2. Check the model provider.
+3. Check `sandbox.reviewMemory` against [Sizing and scaling](./sizing).
+
+**Check:** The queue depth and the oldest age go down.
+
+## A team review ends without a post because it is too large
+
+**Cause:** Each observation of the sealed team review is larger than the mentor's input budget for evidence.
+The mentor then has nothing to rest a post on.
+It posts nothing and makes no claim about the work.
+The review records the outcome `TOO_LARGE`.
+The budget is fixed in each release, and no setting changes it.
+
+**Fix:**
+
+1. Read `mentor_review_team_post_total` with `outcome="TOO_LARGE"`, as [Mentor metrics](./metrics#mentor-metrics) describes.
+2. Report the count and the release version to the maintainers. Do not send the content of the review.
+
+**Check:** After the release that fixes it, the `TOO_LARGE` count stops increasing.
+
+## The mentor ends a review without feedback because the model's output limit cut its answer
+
+**Cause:** The model stopped its answer at its output limit, so the mentor had no complete reply to check.
+A reasoning model can spend the whole limit on its reasoning.
+When an admin set the model's reasoning effort, the mentor first asks the model again with the effort `none`.
+It does not ask again when the effort is **Provider default** or `none`, or when the model uses the Messages API.
+The mentor posts nothing and makes no claim about the work.
+The review records the outcome `OUTPUT_LIMIT`.
+
+**Fix:**
+
+1. Read `mentor_review_team_post_total` with `outcome="OUTPUT_LIMIT"`, as [Mentor metrics](./metrics#mentor-metrics) describes.
+2. In **AI providers**, open the model of the review route.
+3. Raise its **Max output tokens**, or set a lower reasoning effort.
+
+**Check:** New reviews no longer add to the `OUTPUT_LIMIT` count.
+
+## A team review ends without a post because the mentor's replies failed their check
+
+**Cause:** The mentor checks each reply before the team sees it.
+A reply that fails the check gets one more call.
+When the second reply fails too, the mentor posts nothing and makes no claim about the work.
+The review records the outcome `ANSWER_INVALID`, and the team sees that the mentor is not mentoring this review.
+No row keeps the text of a reply.
+
+**Fix:**
+
+1. Find the `mentor.review.team_reply_refused` warning of the review in the server logs, as [Log records](./log-records) describes. `mentor.reply.reasons` names why each reply failed, in call order.
+2. For each `MALFORMED` reply, read `mentor.reply.shapes`. It names the field of the reply and the rule that the field breaks.
+3. Read `mentor_review_team_reply_refused_total` by `reason`, as [Mentor metrics](./metrics#mentor-metrics) describes, to see whether one reason increases.
+4. Report the reasons, the shapes, the count and the release version to the maintainers. Do not send the content of the review.
+
+**Check:** The next seal of the team's work gets a post, or the reasons show which check refuses it.
+
+## A workflow ran out of time
+
+**Cause:** The model provider is slow or limits the rate of calls, or the workflow itself is slow.
+
+**Fix:**
+
+1. Read the stop reasons, as [Why a workflow stopped](./practice-review-operations#the-trace-line) describes.
+2. If a model call took too long, check the provider limits or use a faster model.
+3. Raise the timeout of the **Practice reviews** assignment only after steps 1 and 2.
+
+**Check:** The next run finishes within the time limit.
+
+## Email does not arrive
+
+**Cause:** Email is not configured, silent mode is on, the shared attempt budget is spent, or the relay refuses or does not confirm the message.
+
+**Fix:**
+
+1. Open **Instance settings → Email**, and select **Send test email**.
+2. Read the outcome, as [Set up email](./set-up-email#check-that-it-worked) describes.
+3. Read `notification.email.delivery` by `kind` and `outcome`, and `action.ended` by `kind`, `state` and `reason`.
+4. List the emails that wait, without their payload:
+
+   ```sql
+   SELECT kind, state, count(*) AS actions, min(next_attempt_at) AS oldest_due
+   FROM agent_action
+   WHERE ended_at IS NULL
+   GROUP BY kind, state;
+   ```
+
+5. Do not send an `UNCERTAIN` email again by hand. The relay can already have delivered it.
+
+**Check:** **Send test email** returns `SENT`, and the relay log has its message ID.
+
+## A volume or a node disk is full
+
+**Cause:** PostgreSQL data and WAL, repository caches, or the container runtime use the space.
+
+**Fix:**
+
+1. Measure each of these stores separately.
+2. Do not prune volumes to recover space.
+   The kubelet owns image garbage collection.
+3. If the PostgreSQL volume is full, read the log of the latest backup Job.
+   A failed WAL archive keeps the WAL on the volume.
+4. If data or a volume is lost, use [Back up and restore](./backup-restore).
+
+**Check:** Each Pod of the release is ready:
+
+```bash
+kubectl --namespace <release namespace> get pods
+```
+
+## A namespace lists `Failed`, `Evicted` or `Completed` Pods that nobody started
+
+**Cause:** The kubelet stopped a Pod, for example under disk or memory pressure or at a host shutdown.
+A Deployment replaced it with a new Pod.
+The stopped Pod stays in the list until the Pod garbage collector deletes it.
+A stopped Pod is not a failed release.
+
+**Fix:**
+
+1. List the stopped Pods with their phase, reason and owner:
+
+   ```bash
+   kubectl --namespace <namespace> get pods --output 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason,OWNER:.metadata.ownerReferences[0].kind,CREATED:.metadata.creationTimestamp'
+   ```
+
+2. Read the phase and the reason of each Pod:
+   - Phase `Failed` with reason `Evicted`: the kubelet evicted the Pod under node pressure.
+     `kubectl describe pod` gives the message, which names the resource, such as `ephemeral-storage`.
+   - Phase `Succeeded` with exit code 0: the container ended cleanly while the kubelet stopped it.
+     Its condition `DisruptionTarget` gives the reason, such as `TerminationByKubelet`, and the message, such as an imminent node shutdown.
+3. A Pod with the owner `ReplicaSet` has a replacement.
+   Count the Pods that are `Running`, not the stopped ones.
+4. When Pods keep appearing, read the conditions and the events of the node.
+   `DiskPressure`, `ImageGCFailed` and `FreeDiskSpaceFailed` mean that the disk is too full: use [A volume or a node disk is full](#a-volume-or-a-node-disk-is-full).
+5. After you have read them, delete the `Failed` Pods:
+
+   ```bash
+   kubectl --namespace <namespace> delete pods --field-selector=status.phase=Failed
+   ```
+
+   Keep the `Succeeded` Pods of Jobs, such as a migration or a backup: their logs are the record of that run.
+   Delete a `Succeeded` Pod of a ReplicaSet by its name.
+
+**Check:** Each Deployment of the namespace is ready:
+
+```bash
+kubectl --namespace <namespace> get deployments
+```
+
+After a disk-pressure eviction of the cert-manager Pods, also check that each Certificate is ready:
+
+```bash
+kubectl get certificates --all-namespaces
+```
+
+## A backup Job fails with `unable to find primary cluster`
+
+**Cause:** The backup Job cannot reach the TLS server of pgBackRest on port 8432 of the PostgreSQL Service.
+Or its client certificate is not for `hephaestus-backup`, or not from `ca.crt`.
+
+**Fix:**
+
+1. Read the log of the failed backup Job.
+2. Check the client certificate of the backup, as [Backup client certificate](./secret-custody#backup-client-certificate) describes.
+3. Check that no network policy of your own blocks port 8432 in the release namespace.
+
+**Check:** The next backup Job completes, and `HephaestusBackupStale` does not fire.
+
+## GitHub repository discovery reports `workspaceChanged` or `connectionChanged`
+
+**Cause:** The workspace, its connection or its repository access changed while GitHub listed the repositories.
+The server discards that answer and records a sync warning.
+
+**Fix:**
+
+1. Wait until the connection is stable.
+2. Restart one server, as [Restart a role](./secret-custody#restart-a-role) describes, to repeat startup discovery.
+   Do not restore an older monitor list.
+
+**Check:** Startup discovery completes on the current connection, and its repositories appear without the earlier answer.

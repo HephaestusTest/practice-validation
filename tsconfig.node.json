@@ -1,0 +1,46 @@
+{
+	"compilerOptions": {
+		"target": "ES2024",
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"lib": ["ES2024", "DOM", "DOM.AsyncIterable"],
+		"types": ["node"],
+		"allowImportingTsExtensions": true,
+		"erasableSyntaxOnly": true,
+		"resolveJsonModule": true,
+		"strict": true,
+		// Regex captures and split() results are the dominant shape here; without this they read as
+		// always-present and an unmatched group becomes a runtime undefined instead of a build error.
+		"noUncheckedIndexedAccess": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"noImplicitReturns": true,
+		"noFallthroughCasesInSwitch": true,
+		"forceConsistentCasingInFileNames": true,
+		"skipLibCheck": true,
+		"noEmit": true,
+		// A workflow package imports the toolkit's export map by name; `script-imports.ts` resolves it at run time.
+		"paths": {
+			"@hephaestus/practice-scripts": ["./docker/agents/practice-scripts/lib/api.ts"],
+			"@hephaestus/practice-scripts/scm": ["./docker/agents/practice-scripts/kits/scm/api.ts"],
+			"@hephaestus/practice-scripts/chat": ["./docker/agents/practice-scripts/kits/chat/index.ts"],
+			"@hephaestus/practice-scripts/docs": ["./docker/agents/practice-scripts/kits/docs/index.ts"],
+			"@hephaestus/practice-scripts/team": ["./docker/agents/practice-scripts/kits/team/index.ts"]
+		},
+		// Match the runtime's toolkit link so relative imports resolve in source and staged layouts.
+		"rootDirs": [
+			"server/application/src/main/resources/agent/work/practice-scripts",
+			"docker/agents/practice-scripts"
+		]
+	},
+	// The link checked in for tests and editors points at the toolkit, which is type-checked once, at home.
+	"exclude": ["server/application/src/main/resources/agent/work/**"],
+	"include": [
+		"server/application/src/main/resources/agent/**/*.ts",
+		"server/application/src/test/resources/agent/**/*.ts",
+		"server/application/src/test/resources/integration/scm/sarif/**/*.ts",
+		"server/application/src/main/resources/workflows/bundled/**/*.ts",
+		"docker/agents/practice-scripts/**/*.ts",
+		"docker/agents/pi/**/*.ts"
+	]
+}

@@ -1,0 +1,77 @@
+spring:
+    docker:
+        compose:
+            enabled: false
+            lifecycle-management: none
+            skip:
+                in-tests: true
+    liquibase:
+        enabled: false
+    # Artifact generation has no event_publication table and publishes nothing; keep the
+    # registry (which opens a connection to detect the database) out of the context.
+    autoconfigure:
+        exclude:
+            - org.springframework.modulith.events.jdbc.JdbcEventPublicationAutoConfiguration
+            - org.springframework.modulith.events.config.EventPublicationAutoConfiguration
+    datasource:
+        url: jdbc:h2:mem:hephaestus-specs;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;DATABASE_TO_LOWER=TRUE
+        username: sa
+        password: ""
+        driver-class-name: org.h2.Driver
+    jpa:
+        hibernate:
+            # Spec generation introspects controllers and must not access the database during startup.
+            ddl-auto: none
+hephaestus:
+    # The spec describes every shipped endpoint, including those an operator turns on.
+    mcp:
+        enabled: true
+    # Contract generation runs against H2 and starts no background work (ConditionalOnBackgroundWork).
+    background-work:
+        enabled: false
+    auth:
+        login-providers:
+            github:
+                client-id: ""
+                client-secret: ""
+            gitlab:
+                client-id: ""
+                client-secret: ""
+            slack:
+                client-id: ""
+                client-secret: ""
+            outline:
+                client-id: ""
+                client-secret: ""
+    # Enable Slack/Outline admin endpoints so they surface in the generated client. The vendor
+    # clients themselves aren't called during the spec run — just the controllers are loaded.
+    integration:
+        slack:
+            enabled: true
+            # This profile exposes the contract only; it never receives real Slack requests.
+            signing-secret: "specification-only"
+            client-id: ""
+            client-secret: ""
+        outline:
+            enabled: true
+    # The browser report endpoints exist only when the operator turns them on; the contract always has them.
+    features:
+        flags:
+            page-experience-metrics: true
+            browser-fault-reports: true
+    runtime:
+        webhook:
+            enabled: false
+    workspace:
+        init-default: false
+springdoc:
+    # The one profile whose entire job is to publish the description. Everywhere else it defaults off
+    # (see application.yml) because the security carve-out that lets this profile scrape it without a
+    # sign-in applies in every profile, not just this one.
+    api-docs:
+        enabled: true
+    swagger-ui:
+        enabled: true
+    # Replaces the list of application.yml: this run also describes /internal/**, as the group of
+    # AgentGatewayDescriptionConfiguration, which keeps those routes out of the public description.
+    paths-to-exclude: /webhooks/**

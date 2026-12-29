@@ -1,0 +1,162 @@
+---
+title: Coding & Design Guidelines
+description: Shared principles for the React client and the Spring Boot server.
+---
+
+These guidelines keep every service aligned. Keep changes focused. Mention any deviation in your pull request. Raise follow-up issues when you discover gaps.
+
+## Contributor checklist
+
+- Run the formatter and linter for the area you touched. Examples: `vp run format:webapp`, `vp run lint:java`.
+- Smoke-test the critical scripts. `vp run build:webapp` must pass. If you changed migrations, run `vp run db:generate-erd-docs`.
+- Use the Storybook review steps for UI changes. See [Review a UI change](./local-development.mdx#review-a-ui-change).
+- Regenerate clients and documentation when you change an API contract.
+- Run the [local verification](./local-verification.mdx) appropriate to your changes.
+- Document what you verified in the pull request template. Link failing checks to tickets if you must defer.
+
+## Webapp (`/webapp`)
+
+### Platform overview
+
+- React 19 on Vite. Read the pinned versions from `webapp/package.json`. They move faster than this page.
+- `webapp/vite.shared.ts` enables React Compiler. Every build of app source imports it. Leave it on.
+- Routing uses TanStack Router file routes in `src/routes/**` with the generated `routeTree.gen.ts`.
+- TanStack Query v5 initializes in `src/runtime/tanstack-query/root-provider.tsx`. OpenAPI helpers live in `src/api/@tanstack/react-query.gen.ts`.
+- There is no global store: where each kind of state lives is the table in `webapp/AGENTS.md` § Data fetching.
+- Tailwind CSS 4 supplies styles. Tokens live in `src/styles/theme-tokens.css`. The Chrome extension also imports this file. `src/styles.css` is the entry stylesheet. The primitives live in `src/components/ui/**`. `webapp/DESIGN.md` § Behavior layer says where their behavior comes from. Record a deliberate difference from upstream in the file.
+- Storybook, Vitest, oxlint, and oxfmt cover tooling.
+
+### Building features
+
+- Create routes with `createFileRoute`. Route modules handle auth gating (see `src/routes/_authenticated.tsx`), loader logic, and orchestration.
+- Keep the presentational components of an area in `src/areas/<area>/`, and the shared ones in `src/components/`. They should take props, stay pure, and avoid side effects.
+- Fetch data by spreading generated `...Options()` helpers into `useQuery` or `useMutation`. The helpers provide typing, query keys, and retry defaults. A hand-written query key is a lint error (`hephaestus/no-manual-query-key`), because it stops matching the generated one silently.
+- Invalidate caches with the generated `...QueryKey()` helpers or the same keys passed to `useQuery`. Use optimistic updates only when the UI must respond instantly, such as a streamed answer in Ask Hephaestus.
+- The React Compiler rules and the clock rules are `webapp/AGENTS.md` § React Compiler and § The time of day. Lint enforces both.
+- Stay inside the `--color-*` token scale declared in `src/styles/theme-tokens.css` and, for provider colors, `src/styles.css`. Reach for the primitives in `src/components/ui/` before you add a component library. `@apply` lives in `styles.css` for base and wrapper rules, not in components.
+- Co-locate `*.stories.tsx` files. Show the states the component can actually reach, with realistic data.
+- Defer analytics work to effects that run after paint.
+
+### Onboarding and choice screens
+
+- Put each question in a UI SDK `Field` around a `RadioGroup`. The group is the one answer group, and its required error describes it. Do not pre-select a first answer. A saved answer may appear checked when the member returns. See [W3C grouping controls](https://www.w3.org/WAI/tutorials/forms/grouping/) and [GOV.UK radios](https://design-system.service.gov.uk/components/radios/).
+- Give the three AI answers equal prominence. State each consequence before the member chooses. Do not make a logo stand in for a data-handling promise. A workspace may name a model it has configured, but the account-wide answer is not a model picker. See [EDPB guidance on deceptive design](https://www.edpb.europa.eu/system/files/documents/2023-02/edpb_03-2022_guidelines_on_deceptive_design_patterns_in_social_media_platform_interfaces_v2_en_0.pdf).
+- Keep account linking separate from the AI answer. A member can save either without the other. An answer not set up in this workspace remains selectable, with a clear consequence. Give disabled actions a visible reason. Test narrow screens and keyboard use.
+- Use the product terms in [practice-feedback language](./practice-feedback-language.mdx#member-onboarding-and-ai-choices). The current behavior and data boundaries belong in the [user privacy guide](/user/privacy#your-ai-choice), not in a second screen-by-screen specification here.
+
+### Quality gates
+
+- Install dependencies with `vp install` at the repo root so optional binaries resolve.
+- Run `vp run check:webapp` and `vp run build:webapp` before opening a pull request.
+- Execute Vitest suites with `vp run test:webapp`. Extend the tests of the feature you touched.
+- Keep Storybook stories in sync with design. Launch `vp run --filter webapp storybook:dev` when pairing with design reviews.
+- Keep route-only libraries out of the entry chunk. `webapp/AGENTS.md` § Routing explains the rule, and `build:webapp` enforces it.
+
+## Spring Boot application server (`/server`)
+
+### Structure
+
+- Each owner has one package directly under `de.tum.cit.aet.hephaestus`, such as `practices/`, `reviews/` or `mentor/`. [System design](./system-design#module-boundaries) lists them. Shared wiring sits in `config/` and `core/`. Cross-cutting integration traits (webhook ingress, oauth ingress, SPI, registry) live under `integration/` directly. `ls` the package root rather than trusting a list here.
+- Controllers return DTOs located near the controller. `ActivityCountsDTO` in `work/activity/overview/dto/` is the reference example.
+  `HttpDtoArchitectureTest` checks the response types of REST handlers, including generic wrappers and nested records.
+  Replace an entity in a response with a DTO that contains only the fields the client needs.
+- Repositories return `Optional<T>` instead of `null`.
+- Services take their collaborators through the constructor, over `private final` fields. Do not use field injection with `@Autowired`. If a service depends on many collaborators, split the responsibility.
+- Set up loggers with `LoggerFactory.getLogger`. Use structured log messages.
+- [Transactions and side effects](./transactions.mdx) owns where `@Transactional` goes and how work leaves a transaction.
+
+### Coding conventions
+
+- Use Java 25 features where they simplify code. Records, pattern matching, sealed hierarchies and unnamed variables (`_`) improve readability. Do not use preview features.
+- Keep controllers thin. Push orchestration into services and prefer constructor helpers over static util classes.
+- A read returns a record shaped like the screen from its query, so it needs no mapper. [Read and write the database](./read-and-write-the-database.mdx) owns the pattern.
+- Treat `Optional` as a signal for missing data. Avoid returning `null` from repository methods.
+
+### Null safety
+
+- `server/AGENTS.md` § Null-safety owns the NullAway policy. On API DTOs, use explicit `@NonNull` for components that must be `required` in OpenAPI.
+- For a DTO record component that can be absent, use `@Nullable T`.
+  `HttpDtoArchitectureTest` rejects `Optional<T>` because the generated client can treat the value as required.
+- Run `vp run gate:java-nullness` for the policy check and `cd server && ./gradlew :application:testClasses` for compiler analysis.
+
+### Request budgets
+
+An operation that is open to anyone or that is costly declares its limit on the controller method.
+`@RateLimited` names a budget from `RateLimit`. `@RateLimitExempt` gives the reason why the operation needs none.
+`RateLimitByDefaultArchTest` fails if such an operation has neither.
+The test takes an operation as costly in each of these cases:
+
+- It answers 202.
+- It answers with a plain number and documents no success code. The test cannot read the number.
+- It builds a file.
+- Its code can reach a call to a remote system, start a run of the agent, or request a review.
+- It creates, changes or starts a batch or a schedule of reviews.
+- It queues a failed event again.
+
+The test does not follow the services of Work that answer from the stored copy of a repository. `NOT_FOLLOWED` in the test lists them.
+These services ask the provider for what the copy does not hold. The test does not report an operation that reaches a provider only through them.
+If a new operation stores work that a scheduled job or an event listener does later, add its service method to `isCostly` in the test. The test cannot see that work by itself.
+
+Use the budget that fits the cost.
+An operation that stops work is exempt, so that a person can stop work after they spent the budget for starts.
+Operations with the same budget spend it together, so a person cannot start the same work twice as often from a second screen.
+
+Add a budget only when no existing one fits. A new budget needs its record component in `AuthRateLimitProperties` and its values in `application.yml`.
+Each budget also says whom it counts, and what happens to a request while the database cannot answer.
+Refuse the request if the work costs money or reads personal data. Let it pass if a refusal keeps people from signing in or from deleting their account.
+Some budgets of a sign-in refuse it anyway, such as `PASSKEY` and `HOST_SESSION`.
+
+Endpoints under `/internal/` are not in this rule, because the gateway of the sandboxes limits each run.
+
+### Safe workflows
+
+- Configuration overrides stay in `application-*.yml`. Do not commit `application-local.yml`.
+- After updating Liquibase migrations, run `vp run db:generate-erd-docs`. Regenerate OpenAPI and
+  the REST client only when the HTTP API contract changes.
+- Run the affected [test tiers](./testing.mdx#gradle-recipes), including architecture checks when changing module boundaries.
+
+## Webhook receiver (`server/.../connections/webhook/`)
+
+- `server/AGENTS.md` § Webhook receiver owns the layout, the role gate, the subject grammar, the
+  ArchUnit guards and the JaCoCo floors.
+- The provider-specific verifiers and subject parsers are Spring-free and live with their provider,
+  under `connections/provider/github/webhook/` and `connections/provider/gitlab/webhook/`. JUnit unit tests exercise all of them, plus parameterized tests over captured fixtures in
+  `server/application/src/test/resources/{github,gitlab}/`.
+- HMAC verification uses `MessageDigest.isEqual` (constant-time, length-tolerant).
+
+## Docs site (`/docs`)
+
+- Fumadocs on Astro builds the documentation ([`docs/README.md`](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/README.md)).
+  Install dependencies with `vp install`, and run `vp run docs:dev` from the repository root to preview.
+- Keep each `title` unique, and add every new page to its guide's `meta.json`. The sidebars are explicit.
+- Use MDX components from `docs/src/components/**` to keep styling consistent.
+- Run `vp run docs:build` before committing structural changes to confirm the static export succeeds.
+
+## Database and migrations
+
+- Liquibase `<changeSet>`s (schema deltas — not release changesets) live in `server/application/src/main/resources/db/changelog/`. A schema change also needs a release changeset — `.changeset/README.md`.
+- Prefer `renameColumn` or `modifyDataType` when evolving schemas so data survives deployments.
+- Add indexes before backfilling large tables. Profile long migrations locally.
+- After schema updates, regenerate the ERD and run server tests that touch the affected tables.
+
+## Observability and security
+
+- Log through SLF4J. Name a structured event with `event.name` and add typed fields with `addKeyValue`. [Log records](/admin/log-records#fields) owns the record shape.
+- Logs are not redacted. Do not write an exception's message or `toString()` into a log message.
+  It can quote SQL values, a request URL, a provider response or model output.
+  Write its class. To keep its frames, pass the exception as the last argument.
+  The formatter prints classes and frames, not messages.
+- Store shared secrets in LastPass and load them through `.env` or the respective `application-*.yml` files. Never commit real secrets.
+- Rotate API keys when you onboard new external services. Document the process in the [secret custody guide](/admin/secret-custody).
+- Sanitise logged user data. Log IDs rather than emails.
+
+## Performance reminders
+
+- Batch network calls and paginate large results.
+- TanStack Query handles client caching. On the server, make a slow read fast with its query, its shape or its index, not with a cache.
+- Measure before tuning. Add logging or metrics when you touch critical latency paths.
+- Profile React work with the DevTools profiler and Chrome Performance panel. Profile Java code with JFR and async-profiler.
+
+## When unsure
+
+Record trade-offs in your pull request. Ask for a second review on risky work. Suggest improvements to this page when you find a better pattern.

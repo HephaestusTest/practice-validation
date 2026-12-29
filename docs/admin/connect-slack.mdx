@@ -1,0 +1,191 @@
+---
+title: Connect Slack
+description: Create the Slack app of your instance from its manifest, give its secrets to the Helm chart, and let workspace admins connect Slack.
+page_type: how-to
+---
+
+Create one Slack app for your instance so that workspace admins can connect their Slack workspaces.
+Members then talk with Hephaestus in direct messages, and a workspace admin chooses the channels that Hephaestus reads.
+After this setup, a workspace admin connects Slack in the web app, as [Connect Slack and Outline to a workspace](/user/integrations#connect-slack) describes.
+
+## Before you start
+
+- An installed instance that serves its host over HTTPS ([Install on Kubernetes](./kubernetes)).
+- A Slack account that can create apps in the Slack workspace that owns the app.
+- `kubectl` with access to the release namespace, and `jq`.
+
+The commands use the release namespace `hephaestus` and the release Secret `hephaestus-app`.
+Replace these names if your release uses other names.
+
+## Create the Slack app
+
+1. Download [`slack-app-manifest-template.yml`](./slack-app-manifest-template.yml).
+2. Replace each `<host>` in the file with the host of your instance.
+3. Open [api.slack.com/apps](https://api.slack.com/apps), and select **Create New App**.
+4. Select **From a manifest**, then the Slack workspace that owns the app.
+5. Paste the manifest, and create the app.
+6. Under **Basic Information → Display Information**, upload [`slack-app-icon-512.png`](/img/brand/slack-app-icon-512.png) as the app icon.
+   Slack rounds the corners, so do not round the image.
+7. Under **Basic Information → App Credentials**, copy the **Client ID**, the **Client Secret**, and the **Signing Secret**.
+
+The manifest sets these addresses:
+
+| Manifest field | Address | Use |
+| --- | --- | --- |
+| `oauth_config.redirect_urls` | `https://<host>/api/oauth/callback/slack` | A workspace admin installs the app in a Slack workspace. |
+| `oauth_config.redirect_urls` | `https://<host>/api/login/oauth2/code/slack` | A member links their Slack account. |
+| `settings.event_subscriptions.request_url` | `https://<host>/webhooks/slack` | Slack sends messages and app events. |
+| `settings.interactivity.request_url` | `https://<host>/webhooks/slack/interactivity` | Slack sends the buttons that members press in the App Home tab. |
+
+If you already installed the app, add `group_deleted` to its bot event subscriptions to receive private channel deletions.
+
+## Set the Helm values and Secret keys
+
+1. Type the client secret, then the signing secret. The shell does not show them:
+
+   ```bash
+   read -rs SLACK_CLIENT_SECRET && export SLACK_CLIENT_SECRET
+   read -rs SLACK_SIGNING_SECRET && export SLACK_SIGNING_SECRET
+   ```
+
+2. Add both secrets to the release Secret:
+
+   ```bash
+   jq -n --arg client "$SLACK_CLIENT_SECRET" --arg signing "$SLACK_SIGNING_SECRET" \
+     '{stringData: {SLACK_CLIENT_SECRET: $client, SLACK_SIGNING_SECRET: $signing}}' |
+     kubectl -n hephaestus patch secret hephaestus-app --type merge --patch-file /dev/stdin
+   ```
+
+3. Add Slack to `site.yaml`:
+
+   ```yaml title="values.yaml"
+   config:
+     slack:
+       enabled: true
+       clientId: "1234567890.1234567890123"
+   ```
+
+   With `config.slack.enabled`, a server without `SLACK_SIGNING_SECRET` does not start.
+   While it is `false`, the Slack page of each workspace says that Slack is not enabled on this instance.
+
+4. Apply `site.yaml`.
+   On a cluster, run the `helm upgrade` command of [Install](./kubernetes#install) again.
+   On one host, run the installer again ([Run the installer](./k3s#2-run-the-installer)).
+
+At its next start, the server also creates the Slack login provider if it does not exist.
+Members use it only to link their Slack account, and it never shows on the sign-in page.
+After that, the server ignores the client ID and secret of the chart for account linking.
+[Slack secrets](./secret-custody#slack-secrets) describes how to replace each secret.
+
+## Check that it worked
+
+1. In a workspace, open **Administration → Integrations**.
+   The sidebar lists **Slack**.
+2. Open **Slack**, and select **Connect Slack workspace**.
+3. Allow the app in Slack.
+   Slack returns you to Hephaestus.
+   The Slack page shows **Connected**.
+4. In Slack, send the app a direct message.
+   Hephaestus checks full membership in the connected Slack workspace before it accepts a question.
+   The member must also link their Slack account.
+   The Hephaestus workspace must have a ready **Ask Hephaestus** model ([Assign models](/user/ai-models#assign-models)).
+   Hephaestus refuses the question if Slack reports that the sender is ineligible.
+   If the lookup fails, the provider event inbox keeps the question and tries again.
+   If the retry budget runs out, Hephaestus tells the sender that it could not verify membership.
+   Look for Slack DM membership lookup failures in the server log.
+   Check that the Slack connection has the `users:read` scope.
+   After you fix the Slack connection, [replay the failed event](./webhook-replay) if it is in the list of failed events.
+5. Activate one channel, as [Integrations](/user/integrations) describes.
+   The channel shows **Activating** until Slack confirms the announcement of Hephaestus in the channel.
+   Hephaestus reads no message of the channel before that confirmation.
+   Then the channel shows **Monitoring**, and Hephaestus reads its messages.
+   It also reads earlier messages within the [message retention period](./data-retention.mdx).
+   It leaves out the earlier messages of people who are no longer in the channel.
+   If Slack cannot confirm the announcement, the channel shows **Activation failed**.
+   Select **Retry activation** in the actions menu of the channel.
+
+## Undo
+
+1. In each workspace with a Slack connection, select **Disconnect Slack** if its Slack data must be erased.
+   The dialog names what the disconnect erases and what stays.
+   If the page shows an erasure date, select **Erase now** instead.
+   Neither works while Slack is off for the instance.
+2. Set `config.slack.enabled` to `false` in `site.yaml`.
+3. Apply `site.yaml`.
+4. Delete the app on [api.slack.com/apps](https://api.slack.com/apps) if no other instance uses it.
+
+If someone removes the app in Slack while Slack is on for the instance, Hephaestus asks Slack if the stored token has ended.
+If Slack says that it has, Hephaestus disconnects the workspace at once and deletes its tokens.
+From then on, Hephaestus reads no Slack data of the workspace for an answer, a review or a sync.
+
+Hephaestus erases the Slack data 7 days after it received the notice from Slack.
+Slack allows 14 business days.
+The page **Slack** of the workspace shows the date.
+
+- To keep the data, a workspace admin connects the same Slack workspace again before that date.
+- To erase the data earlier, a workspace admin selects **Erase now**.
+- To connect another Slack workspace before that date, a workspace admin first selects **Erase now**.
+
+Hephaestus also erases the data while the workspace is suspended, or while Slack is off for the instance.
+If the erasure fails, the alert `HephaestusPrivacyJobFailing` fires.
+
+Slack can also answer that it does not accept the token, without saying that it has ended.
+It does so for an installed app that does not [allow the IP address](https://docs.slack.dev/concepts/security) of the server.
+It can also do so for a removed app, or for a reason that Hephaestus does not know.
+The server log and the audit record of the connection then name the error of Slack.
+Hephaestus then keeps the connection and its token, and it sets no erasure date.
+
+Until Slack accepts a token again, Hephaestus reads no Slack data of the workspace for an answer, a review or a sync.
+It emails the workspace admins who receive integration alerts, and it asks Slack again every 10 minutes.
+The [retention](./data-retention.mdx) of the workspace still deletes old messages.
+
+An event from Slack that needs the token [waits for up to 30 days](./webhook-ingestion-operations#when-an-event-waits-for-a-new-credential).
+Hephaestus does not answer a direct message that it handles more than 6 hours after its arrival, and it does not store that message.
+If such a message uses clear English words about self-harm, Hephaestus still sends its [fixed reply](/user/ask-hephaestus).
+
+A review of a thread waits for up to 7 days, and the wait spends none of its attempts.
+If an attempt runs when the refusal starts, that attempt can fail and counts.
+It continues within about an hour after Slack accepts the token again.
+A review that has its results and only writes its feedback waits too.
+If Slack accepts the token more than a day later, Hephaestus withholds this feedback as **Not composed**.
+
+While the workspace is suspended, or while Slack is off for the instance, Hephaestus does not ask.
+
+- If Slack accepts the token, Hephaestus uses the data again.
+- If Slack says that the token has ended, Hephaestus disconnects the workspace. The 7 days start at that answer.
+- If someone removed the app, a workspace admin selects **Disconnect Slack**, which erases the data at once. Do not wait: Slack counts its 14 business days from the removal.
+- If the app is still installed, allow the IP address of the server in the settings of the Slack app. If that does not help, a workspace admin selects **Reconnect Slack**.
+
+If Slack does not answer, or answers with a failure that passes, such as `internal_error` or `ratelimited`, Hephaestus changes nothing and tries the event again. After the retry budget runs out, the event becomes a failed event, and the data stays.
+The row `HephaestusInboxFailedEvent` in the [runbook](./production-operations-runbook#alert-response) gives the steps and the deadline.
+
+## What the app can read
+
+The manifest asks for these bot scopes, and Hephaestus uses no other scope:
+
+| Scope | Use |
+| --- | --- |
+| `chat:write` | Answers in direct messages and channel announcements |
+| `im:history` | Direct messages with their edits and deletions |
+| `channels:history`, `groups:history` | Messages in the public and private channels that a workspace admin activates |
+| `channels:read`, `groups:read` | The channel list for the channel picker, and channel names |
+| `channels:join` | A workspace admin adds a public channel from the picker. |
+| `users:read` | A Slack user's display name and current membership in the Slack workspace |
+
+Account linking uses the user scopes `openid`, `profile` and `email`.
+Hephaestus reads no reactions.
+
+When a later release needs another scope, its release notes say so.
+Then apply the new manifest to the app, and a workspace admin selects **Reconnect Slack** in each workspace.
+Until then, the Slack page of the workspace shows **Permissions missing** and names each missing scope.
+
+## What the app says about itself
+
+The manifest's `display_information.description` and `features.agent_view.agent_description` say that Hephaestus is an AI mentor, so a person knows that it is AI.
+Slack shows both before a person writes to the app.
+The suggested prompts ask about team practices and ways of working.
+For personal work and feedback, the descriptions direct people to the app.
+
+An installed Slack app keeps its earlier descriptions and prompts.
+Copy both descriptions and `features.agent_view.suggested_prompts` from the [current manifest](./slack-app-manifest-template.yml) into the app settings.
+These text changes need no new scope or reinstall.

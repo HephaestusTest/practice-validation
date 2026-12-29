@@ -1,0 +1,133 @@
+import { expect, fn } from "storybook/test";
+import preview from "#.storybook/preview";
+
+import type { AuthEventView } from "@/api/types.gen";
+import { hoursBefore, minutesBefore } from "@/stories/story-clock";
+
+import { AdminAuthAuditPanel, type AdminAuthAuditPanelProps } from "./AdminAuthAuditPanel";
+
+const failedLogin: AuthEventView = {
+	id: 2,
+	elevatedViaInstanceAdmin: false,
+	eventType: "LOGIN_FAILED",
+	result: "FAILURE",
+	failureReason: "Bad credentials",
+	occurredAt: minutesBefore(132),
+	accountId: 7,
+	account: { id: 7, displayName: "Ada Lovelace", email: "ada@example.com" },
+	ipAddress: "203.0.113.7",
+};
+
+const events: AuthEventView[] = [
+	{
+		id: 3,
+		elevatedViaInstanceAdmin: false,
+		eventType: "LOGIN",
+		result: "SUCCESS",
+		occurredAt: minutesBefore(60),
+		accountId: 7,
+		account: { id: 7, displayName: "Ada Lovelace", email: "ada@example.com" },
+		ipAddress: "203.0.113.7",
+		userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0 Safari/537.36",
+	},
+	failedLogin,
+	{
+		id: 1,
+		elevatedViaInstanceAdmin: false,
+		eventType: "APP_ROLE_CHANGED",
+		result: "SUCCESS",
+		occurredAt: hoursBefore(17),
+		accountId: 7,
+		account: { id: 7, displayName: "Ada Lovelace", email: "ada@example.com" },
+		actingAccountId: 1,
+		actor: { id: 1, displayName: "Grace Hopper", email: "grace@example.com" },
+		details: JSON.stringify({ from: "USER", to: "APP_ADMIN" }),
+		workspaceId: 3,
+	},
+];
+
+/** The list as a read that answered hands it over. */
+function loaded(rows: AuthEventView[]) {
+	return {
+		status: "ready",
+		rows,
+		hasMore: false,
+		isLoadingMore: false,
+		onLoadMore: fn(),
+	} satisfies AdminAuthAuditPanelProps["list"];
+}
+
+const meta = preview.meta({
+	component: AdminAuthAuditPanel,
+	parameters: { layout: "padded" },
+	args: {
+		search: { tab: "signins" },
+		onSearchChange: fn(),
+		resolveWorkspaceName: (id: number) => (id === 3 ? "Acme" : undefined),
+		list: loaded(events),
+		total: events.length,
+		read: "all",
+		exporting: false,
+		onExport: fn(),
+	},
+});
+
+export const Default = meta.story({
+	play: async ({ canvas }) => {
+		await expect(await canvas.findByText("Sign-in")).toBeVisible();
+		await expect(await canvas.findByText("Failed sign-in")).toBeVisible();
+		await expect(await canvas.findByText("Instance role changed")).toBeVisible();
+	},
+});
+
+export const Empty = meta.story({
+	args: { list: loaded([]), total: 0 },
+});
+
+export const FilteredToNothing = meta.story({
+	args: {
+		search: { tab: "signins", outcome: ["FAILURE"], from: "2026-07-01" },
+		list: loaded([]),
+		total: 0,
+	},
+});
+
+export const FiltersFromUrl = meta.story({
+	args: {
+		search: { tab: "signins", eventType: ["LOGIN_FAILED"], outcome: ["FAILURE"] },
+		list: loaded([failedLogin]),
+		total: 1,
+	},
+});
+
+export const Loading = meta.story({
+	args: { list: { status: "loading" }, total: undefined },
+});
+
+export const LoadFailed = meta.story({
+	args: {
+		list: {
+			status: "error",
+			pending: false,
+			error: {
+				type: "about:blank",
+				title: "Internal Server Error",
+				status: 500,
+				detail: "The audit store is unavailable.",
+			},
+			onRetry: fn(),
+		},
+		total: undefined,
+	},
+});
+
+/** The CSV export is under way. */
+export const Exporting = meta.story({
+	args: { exporting: true },
+	play: async ({ canvas }) => {
+		await expect(canvas.getByRole("button", { name: "Exporting…" })).toHaveAttribute(
+			"aria-disabled",
+			"true",
+		);
+	},
+});

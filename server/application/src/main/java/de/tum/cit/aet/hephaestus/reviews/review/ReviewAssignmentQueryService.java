@@ -1,0 +1,355 @@
+package de.tum.cit.aet.hephaestus.reviews.review;
+
+import de.tum.cit.aet.hephaestus.accounts.auth.spi.AccountMembershipQuery;
+import de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnServerRole;
+import de.tum.cit.aet.hephaestus.practices.contract.FeedbackMode;
+import de.tum.cit.aet.hephaestus.practices.contract.FeedbackModeQuery;
+import de.tum.cit.aet.hephaestus.practices.contract.PracticeLevel;
+import de.tum.cit.aet.hephaestus.practices.spi.ReviewPracticeQueries;
+import de.tum.cit.aet.hephaestus.practices.spi.ReviewPracticeQueries.PracticeVersionFacts;
+import de.tum.cit.aet.hephaestus.practices.version.PracticeDefinition;
+import de.tum.cit.aet.hephaestus.reviews.result.ResultSourceAuthorization;
+import de.tum.cit.aet.hephaestus.reviews.review.model.Review;
+import de.tum.cit.aet.hephaestus.reviews.review.model.ReviewItem;
+import de.tum.cit.aet.hephaestus.reviews.review.model.ReviewPractice;
+import de.tum.cit.aet.hephaestus.reviews.spi.PinnedPractice;
+import de.tum.cit.aet.hephaestus.reviews.spi.ReviewAssignmentId;
+import de.tum.cit.aet.hephaestus.reviews.spi.ReviewAssignmentQuery;
+import de.tum.cit.aet.hephaestus.reviews.spi.ReviewAssignmentSnapshot;
+import de.tum.cit.aet.hephaestus.reviews.spi.ReviewKind;
+import de.tum.cit.aet.hephaestus.work.evidence.SourceUsePurpose;
+import de.tum.cit.aet.hephaestus.work.spi.ItemRef;
+import de.tum.cit.aet.hephaestus.work.spi.ItemVersion;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@Service
+@ConditionalOnServerRole
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
+public class ReviewAssignmentQueryService implements ReviewAssignmentQuery {
+    private final ReviewRepository reviews;
+    private final ReviewPracticeRepository assignments;
+    private final ReviewItemRepository items;
+    private final ReviewPracticeQueries practices;
+    private final ProductItemQuery itemQuery;
+    private final JsonMapper json;
+    private final FeedbackModeQuery feedbackModes;
+    private final AccountMembershipQuery memberships;
+    private final ResultSourceAuthorization sourceAccess;
+
+    @Override
+    public List<ReviewAssignmentId> executable(long workspaceId, UUID reviewId, long itemId) {
+        var practiceIds = items.executablePracticeIds(workspaceId, reviewId, itemId);
+        var modes = feedbackModes.effectiveModes(workspaceId, practiceIds);
+        var available = findForItem(workspaceId, reviewId, itemId, practiceIds);
+        // The run starts its practices in this order and the model pool grants its oldest session first, so practices
+        // whose feedback reaches someone finish before those in feedback mode Off.
+        return practiceIds.stream()
+                .filter(available::containsKey)
+                .sorted(Comparator.comparing(
+                        practiceId -> modes.getOrDefault(practiceId, FeedbackMode.OFF) == FeedbackMode.OFF))
+                .map(practiceId -> new ReviewAssignmentId(reviewId, practiceId, itemId))
+                .toList();
+    }
+
+    @Override
+    public List<Long> people(long workspaceId, UUID reviewId) {
+        return items.people(workspaceId, reviewId);
+    }
+
+    @Override
+    public Optional<ReviewAssignmentSnapshot> find(long workspaceId, ReviewAssignmentId id) {
+        return Optional.ofNullable(findForItem(workspaceId, id.reviewId(), id.itemId(), List.of(id.practiceId()))
+                .get(id.practiceId()));
+    }
+
+    @Override
+    public Map<Long, ReviewAssignmentSnapshot> findForItem(
+            long workspaceId, UUID reviewId, long itemId, Collection<Long> practiceIds) {
+        if (practiceIds.isEmpty()) return Map.of();
+        var review = reviews.findByIdAndWorkspaceId(reviewId, workspaceId);
+        var ref = itemQuery.find(workspaceId, itemId);
+        if (review.isEmpty() || ref.isEmpty()) return Map.of();
+        var parent = review.orElseThrow();
+        var item = ref.orElseThrow();
+        var pinned = assignments.findByWorkspaceIdAndReviewIdAndPracticeIdIn(workspaceId, reviewId, practiceIds);
+        var pins = pinned.stream().collect(Collectors.toMap(ReviewPractice::getPracticeId, Function.identity()));
+        var versionIds = pinned.stream()
+                .map(ReviewPractice::getPracticeVersionId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (versionIds.isEmpty()) return Map.of();
+        var byVersion = practices.versions(workspaceId, versionIds);
+        Map<Long, ReviewAssignmentSnapshot> result = new HashMap<>();
+        for (var member : items.findByWorkspaceIdAndReviewIdAndItemIdAndPracticeIdIn(
+                workspaceId, reviewId, itemId, practiceIds)) {
+            long practiceId = member.getPracticeId();
+            var pin = pins.get(practiceId);
+            if (pin == null) continue;
+            var version = PracticeVersionFacts.pinned(byVersion, practiceId, pin.getPracticeVersionId());
+            if (version == null) continue;
+            snapshot(new ReviewAssignmentId(reviewId, practiceId, itemId), parent, pin, member, version, item)
+                    .ifPresent(value -> result.put(practiceId, value));
+        }
+        return Map.copyOf(result);
+    }
+
+    private Optional<ReviewAssignmentSnapshot> snapshot(
+            ReviewAssignmentId id,
+            Review parent,
+            ReviewPractice pinned,
+            ReviewItem member,
+            PracticeVersionFacts version,
+            ItemRef ref) {
+        var method = pinned.getMethod();
+        String itemVersion = member.getItemVersion();
+        if (method == null || itemVersion == null) return Optional.empty();
+        var raw = version.definition();
+        if (!raw.has("about")) return Optional.empty();
+        var definition = PracticeDefinition.readable(json, raw);
+        if (definition == null) return Optional.empty();
+        var detail = member.getDetail();
+        if (parent.getKind().checksOneItem() && (detail == null || !detail.has("developerId"))) return Optional.empty();
+        Long developer = parent.getKind() == ReviewKind.SCAN
+                        || detail == null
+                        || detail.path("developerId").isNull()
+                ? null
+                : detail.path("developerId").longValue();
+        if (parent.getKind().checksOneItem() && definition.about() != null && developer == null)
+            return Optional.empty();
+        return Optional.of(new ReviewAssignmentSnapshot(
+                id,
+                ref,
+                // A file of a scan is versioned within the scanned commit; the item itself keeps its own version.
+                new ItemVersion(
+                        itemVersion,
+                        pinned.getLevel() == PracticeLevel.MEMBER ? parent.getItemVersion() : parent.getBaseVersion()),
+                developer,
+                version.practiceSlug(),
+                new PinnedPractice(
+                        id.practiceId(), version.id(), definition, version.reviewDigest(), method, pinned.getLevel())));
+    }
+
+    /**
+     * Reads only the review, its rows and the workspace's items: the attribution is the developer the review wrote on
+     * its row when it listed the item, never the job's own input. Recorded keys are read in one scoped query and each
+     * item once. The selection is all or nothing: a key of another review, a recorded key without its row, or any
+     * selected row without a readable item or attribution leaves the whole run unattributed.
+     */
+    @Override
+    public List<Retained> retained(long workspaceId, UUID reviewId, UUID jobId, Collection<ReviewAssignmentId> ids) {
+        return retained(workspaceId, List.of(new RetainedRun(reviewId, jobId, ids)))
+                .getOrDefault(jobId, List.of());
+    }
+
+    @Override
+    public Map<UUID, List<Retained>> retained(long workspaceId, Collection<RetainedRun> runs) {
+        var readable = runs.stream()
+                .filter(run -> run.ids().stream().allMatch(id -> id.reviewId().equals(run.reviewId())))
+                .toList();
+        if (readable.isEmpty()) return Map.of();
+        // A team review's run stays unattributed: this reader feeds a person's conversation, which reads no team review
+        // (ADR 0167 decision 3).
+        var reviewById = reviews
+                .findByWorkspaceIdAndIdIn(
+                        workspaceId,
+                        readable.stream().map(RetainedRun::reviewId).distinct().toList())
+                .stream()
+                .filter(TeamAudience::shown)
+                .collect(Collectors.toMap(Review::getId, Function.identity()));
+        // Only each run's own rows: a scan's review holds every file it lists, and a run reviews one of them.
+        var known = readable.stream()
+                .filter(run -> reviewById.containsKey(run.reviewId()))
+                .toList();
+        Map<ReviewItem.Id, ReviewItem> selected = new LinkedHashMap<>();
+        var keyed = known.stream()
+                .flatMap(run -> run.ids().stream())
+                .map(id -> new ReviewedItem(id.reviewId(), id.itemId()))
+                .distinct()
+                .toList();
+        if (!keyed.isEmpty())
+            items.findByWorkspaceIdAndReviewedItems(
+                            workspaceId,
+                            keyed.stream().map(ReviewedItem::reviewId).toArray(UUID[]::new),
+                            keyed.stream().map(ReviewedItem::itemId).toArray(Long[]::new))
+                    .forEach(row -> selected.put(
+                            new ReviewItem.Id(row.getReviewId(), row.getPracticeId(), row.getItemId()), row));
+        var bound = known.stream()
+                .filter(run -> run.ids().isEmpty())
+                .map(RetainedRun::jobId)
+                .toList();
+        if (!bound.isEmpty())
+            items.findByWorkspaceIdAndJobIdIn(workspaceId, bound)
+                    .forEach(row -> selected.put(
+                            new ReviewItem.Id(row.getReviewId(), row.getPracticeId(), row.getItemId()), row));
+        Map<UUID, List<ReviewItem>> rowsByReview =
+                selected.values().stream().collect(Collectors.groupingBy(ReviewItem::getReviewId));
+        var refs = itemQuery.findAll(
+                workspaceId,
+                rowsByReview.values().stream()
+                        .flatMap(List::stream)
+                        .map(ReviewItem::getItemId)
+                        .distinct()
+                        .toList());
+        Map<UUID, List<Retained>> retained = new HashMap<>();
+        for (var run : known) {
+            var review = Objects.requireNonNull(reviewById.get(run.reviewId()));
+            var reviewRows = rowsByReview.getOrDefault(run.reviewId(), List.of());
+            List<ReviewItem> rows;
+            if (run.ids().isEmpty()) {
+                rows = reviewRows.stream()
+                        .filter(row -> run.jobId().equals(row.getJobId()))
+                        .sorted(BY_ASSIGNMENT)
+                        .toList();
+            } else {
+                var wanted = Set.copyOf(run.ids());
+                rows = reviewRows.stream()
+                        .filter(row -> wanted.contains(
+                                new ReviewAssignmentId(run.reviewId(), row.getPracticeId(), row.getItemId())))
+                        .sorted(BY_ASSIGNMENT)
+                        .toList();
+                if (rows.size() != wanted.size()) continue;
+            }
+            attributed(run.reviewId(), review.getKind() == ReviewKind.SCAN, rows, refs)
+                    .ifPresent(list -> retained.put(run.jobId(), list));
+        }
+        return retained;
+    }
+
+    private static final Comparator<ReviewItem> BY_ASSIGNMENT =
+            Comparator.comparingLong(ReviewItem::getPracticeId).thenComparingLong(ReviewItem::getItemId);
+
+    /** The run's rows as retained assignments, or empty when a row's item or attribution cannot be read. */
+    private Optional<List<Retained>> attributed(
+            UUID reviewId, boolean scan, List<ReviewItem> rows, Map<Long, ItemRef> refs) {
+        var retained = new ArrayList<Retained>();
+        for (var row : rows) {
+            var ref = refs.get(row.getItemId());
+            if (ref == null) return Optional.empty();
+            Long developer = null;
+            if (!scan) {
+                var named = attribution(row.getDetail());
+                if (named.isEmpty()) return Optional.empty();
+                developer = named.orElseThrow().developerId();
+            }
+            retained.add(new Retained(
+                    new ReviewAssignmentId(reviewId, row.getPracticeId(), row.getItemId()), ref, developer));
+        }
+        return Optional.of(List.copyOf(retained));
+    }
+
+    /**
+     * Reads the asked reviews and the rows of exactly the asked pairs, in one scoped query each. A pair is answered only
+     * where its review has a row for its item. Rows are attributed as {@link #retained} reads them.
+     */
+    @Override
+    public Map<ReviewedItem, Recorded> recorded(long workspaceId, long developerId, Collection<ReviewedItem> reviewed) {
+        return recorded(workspaceId, developerId, reviewed, false);
+    }
+
+    @Override
+    public Map<ReviewedItem, Recorded> recordedForDeveloper(
+            long workspaceId, long developerId, Collection<ReviewedItem> reviewed) {
+        if (reviewed.isEmpty() || !memberships.isActiveVisibleMember(workspaceId, developerId)) return Map.of();
+        return recorded(workspaceId, developerId, reviewed, true);
+    }
+
+    private Map<ReviewedItem, Recorded> recorded(
+            long workspaceId, long developerId, Collection<ReviewedItem> reviewed, boolean requireReadableOwner) {
+        if (reviewed.isEmpty()) return Map.of();
+        var asked = List.copyOf(Set.copyOf(reviewed));
+        Map<UUID, Review> parents = reviews
+                .findByWorkspaceIdAndIdIn(
+                        workspaceId, asked.stream().map(ReviewedItem::reviewId).collect(Collectors.toSet()))
+                .stream()
+                .collect(Collectors.toMap(Review::getId, Function.identity()));
+        Map<ReviewedItem, List<ReviewItem>> rows = items
+                .findByWorkspaceIdAndReviewedItems(
+                        workspaceId,
+                        asked.stream().map(ReviewedItem::reviewId).toArray(UUID[]::new),
+                        asked.stream().map(ReviewedItem::itemId).toArray(Long[]::new))
+                .stream()
+                .collect(Collectors.groupingBy(row -> new ReviewedItem(row.getReviewId(), row.getItemId())));
+        var recorded = new HashMap<ReviewedItem, Recorded>();
+        var permitted = new HashMap<Long, Boolean>();
+        for (var key : asked) {
+            var review = parents.get(key.reviewId());
+            var members = rows.get(key);
+            if (review == null || members == null) continue;
+            if (requireReadableOwner
+                    && (review.getKind() != ReviewKind.ITEM
+                            || members.stream().noneMatch(row -> about(row, developerId))
+                            || !permitted.computeIfAbsent(
+                                    key.itemId(),
+                                    id -> sourceAccess.permitsItem(
+                                            workspaceId, id, SourceUsePurpose.CONVERSATIONAL_MENTORING)))) continue;
+            recorded.put(
+                    key,
+                    new Recorded(
+                            review.getStatus(),
+                            review.getStopReason(),
+                            review.getKind() == ReviewKind.ITEM ? counts(members, developerId) : null));
+        }
+        return Map.copyOf(recorded);
+    }
+
+    private static boolean about(ReviewItem row, long developerId) {
+        return attribution(row.getDetail())
+                .filter(named -> Long.valueOf(developerId).equals(named.developerId()))
+                .isPresent();
+    }
+
+    /**
+     * The developer's rows among one reviewed item's rows, by state. A row naming nobody or another developer is not
+     * theirs. One row that cannot say whose work it was could be theirs, so then nothing is counted, as when none is.
+     */
+    private static @Nullable AssignmentCounts counts(List<ReviewItem> rows, long developerId) {
+        long judged = 0;
+        long reused = 0;
+        long withheld = 0;
+        long pending = 0;
+        for (var row : rows) {
+            var named = attribution(row.getDetail());
+            if (named.isEmpty()) return null;
+            if (!Long.valueOf(developerId).equals(named.orElseThrow().developerId())) continue;
+            switch (row.getState()) {
+                case JUDGED -> judged++;
+                case REUSED -> reused++;
+                case WITHHELD -> withheld++;
+                case LISTED, STAGED -> pending++;
+                case TRIED -> {}
+            }
+        }
+        long total = judged + reused + withheld + pending;
+        return total == 0 ? null : new AssignmentCounts(total, judged, reused, withheld, pending);
+    }
+
+    /** Whose work an ITEM review's row names; {@code developerId} is null for nobody. Empty when it cannot say. */
+    private static Optional<Attribution> attribution(@Nullable JsonNode detail) {
+        if (detail == null || !detail.has("developerId")) return Optional.empty();
+        var named = detail.path("developerId");
+        if (named.isNull()) return Optional.of(new Attribution(null));
+        if (!named.isIntegralNumber() || !named.canConvertToLong()) return Optional.empty();
+        return Optional.of(new Attribution(named.longValue()));
+    }
+
+    private record Attribution(@Nullable Long developerId) {}
+}

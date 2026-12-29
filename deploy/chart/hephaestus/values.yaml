@@ -1,0 +1,524 @@
+# Hephaestus chart values. docs/admin/configuration-reference.mdx lists each key, from values.schema.json.
+# values.schema.json owns the shape of every key. The templates own the cross-field rules.
+
+# The release writes its version, commit and image digests here, in the chart package that it
+# signs (scripts/kubernetes-chart.ts). The source names no image, tag or registry: a render of the
+# source needs these values from the run that built its images.
+release:
+  version: ""
+  commit: ""
+images: {}
+
+# The public hostname. The SPA, the API, the auth issuer and the OAuth callbacks all use it.
+host: ""
+# Lowercase letters, digits, ".", "_" or "-". The server refuses to start with another value.
+deploymentEnvironment: local
+
+# Tomcat internal-proxies regular expression (not a CIDR) that matches only the addresses of the
+# Gateway data plane. The server refuses to start in production when it is blank.
+trustedProxies: ""
+
+# One existing Secret in the release namespace. The chart reads the fixed key names that
+# docs/admin/secret-custody.mdx lists and never writes a secret value.
+secret:
+  name: ""
+
+# Gateway API routing. The platform owns the Gateway API resources, the controller, the Gateway, its
+# TLS certificate and the HTTP to HTTPS redirect. The chart attaches one HTTPRoute to that Gateway.
+route:
+  parentRefs: []
+
+# Network policy is always on. No value turns it off.
+networkPolicy:
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # The pods of the Gateway data plane that forward traffic to the release. Required, with at least
+  # one label: a namespace alone would admit every pod in it.
+  gateway:
+    namespace: ""
+    podLabels: {}
+  # Optional. The container ports of the `gateway` Pods that the server may reach, for a model
+  # endpoint that this cluster's own Gateway serves. Empty allows none.
+  modelGatewayPorts: []
+  # Optional. Model endpoints on a private network outside the cluster, such as a vLLM server on the
+  # LAN: each item opens `ports` on `cidr` for the server. The `cidr` must be private
+  # (10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7). Also list the endpoint in
+  # `config.llmPrivateHosts`. An endpoint in this cluster uses `modelGatewayPorts` instead.
+  #   - cidr: 10.20.0.0/16
+  #     ports: [8000]
+  modelEndpoints: []
+  # Optional. A Git provider on a private network outside the cluster: each item opens `ports` on
+  # `cidr` for the server. The `cidr` must be private. Also list the host in
+  # `config.scmPrivateHosts`.
+  #   - cidr: 10.30.0.0/16
+  #     ports: [443]
+  scmEndpoints: []
+  # The metrics scraper that may read the management port. An empty namespace admits no scraper.
+  # A namespace needs at least one pod label.
+  metrics:
+    namespace: ""
+    podLabels: {}
+  # The OTLP trace collector in this cluster that the server sends to when
+  # `config.tracing.otlpEnabled` is on, on the port of `config.tracing.otlpEndpoint`. An empty
+  # namespace opens no path. Outside the cluster, only the server reaches a collector,
+  # and only on 443 (externalEgress), so run the collector in the cluster.
+  traceCollector:
+    namespace: ""
+    podLabels: {}
+  # Internet egress for the server: Git providers, OAuth, AI providers.
+  externalEgress:
+    cidr: 0.0.0.0/0
+    except:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16
+      - 100.64.0.0/10
+  # The Kubernetes API endpoint that the server calls, as the network plugin sees it after any
+  # address translation. The operator states it for the qualified plugin. There is no default.
+  kubernetesApi:
+    cidr: ""
+    port: 0
+
+postgresql:
+  # true runs the release's PostgreSQL image as one StatefulSet. false uses `external`.
+  bundled: true
+  database: hephaestus
+  # PostgreSQL -c settings, after the image memory calculator. The chart derives the memory of the bundled
+  # PostgreSQL from the memory settings here and from max_connections, so each of them must stay set
+  # (docs/admin/sizing.mdx § PostgreSQL memory). Without max_connections, the chart sets what the role pools need.
+  parameters:
+    shared_buffers: 256MB
+    work_mem: 2MB
+    hash_mem_multiplier: 1.0
+    maintenance_work_mem: 64MB
+    autovacuum_work_mem: 32MB
+    autovacuum_max_workers: 3
+    # The server's queries are short: a parallel plan buys nothing and adds a backend for each worker.
+    max_parallel_workers_per_gather: 0
+    # Without these two, the image would derive them from the container limit, which follows max_connections.
+    effective_cache_size: 1GB
+    max_wal_size: 1GB
+  # Every role connects with sslmode=verify-full. Required: an existing Secret in the release
+  # namespace with ca.crt, the CA that signed the server certificate. The bundled server also reads
+  # its certificate and key from the same Secret (tls.crt, tls.key). That certificate must name
+  # <release>-postgresql.<release namespace>.svc. The chart creates no certificate and no key.
+  tls:
+    existingSecret: ""
+  persistence:
+    size: 20Gi
+    storageClassName: ""
+  # The PostgreSQL major that the bundled cluster runs, 18 or 19. Empty keeps the major of the cluster on the
+  # volume, and an empty volume gets 19. It never moves an existing cluster to another major by itself
+  # (upgradeMode does). With backup.enabled, set it to the major that runs.
+  majorVersion: null
+  # Upgrades an 18 cluster to majorVersion 19 in this apply, which must stop every writer (server.stopped=true).
+  # Set it only for the upgrade, then remove it. copy leaves the 18 cluster unchanged and needs free space of its
+  # size. link needs little space, but once 19 starts, the 18 cluster never starts again: the way back is a
+  # restore. docs/admin/upgrade.mdx § Upgrade the bundled PostgreSQL to 19.
+  upgradeMode: null
+  # How long a starting PostgreSQL may take to answer before Kubernetes restarts it. It replays its write-ahead log
+  # after a restore, and it rebuilds indexes after an image with another glibc (docs/admin/upgrade.mdx).
+  startupMinutes: 60
+  # memory: auto takes the size derived from postgresql.parameters and max_connections, for the request and the
+  # limit. The chart refuses an explicit limit below that size.
+  resources:
+    requests: { cpu: 250m, memory: auto, ephemeral-storage: 256Mi }
+    limits: { cpu: "2", memory: auto, ephemeral-storage: 1Gi }
+  # Optional: pgBackRest for the bundled server. PostgreSQL archives its WAL to one S3-compatible
+  # bucket, and CronJobs take a full backup each week and a differential backup on the other days.
+  # Needs BACKUP_S3_KEY, BACKUP_S3_KEY_SECRET and BACKUP_CIPHER_PASS in secret.name.
+  # clientTlsSecret holds ca.crt, tls.crt and tls.key for CN hephaestus-backup, signed by the
+  # same CA as PostgreSQL. docs/admin/backup-restore.mdx § Back up the database.
+  backup:
+    enabled: false
+    # true states that you back up the bundled PostgreSQL another way. Without enabled or this, the install notes
+    # warn and HephaestusBackupNotConfigured fires: the database then has no recovery point.
+    externallyManaged: false
+    # true on the clone of an isolated restore drill: the release restores and replays WAL from the repository and
+    # writes nothing to the bucket. No WAL archive, no stanza Job and no scheduled backups, and the privacy journal
+    # stays in the database. false on the installation that owns the backups. A restore needs one of them.
+    # docs/admin/backup-restore.mdx § Isolated restore drill.
+    readOnly: null
+    # A cert-manager TLS Secret for CN hephaestus-backup, signed by the PostgreSQL CA.
+    clientTlsSecret: ""
+    s3:
+      bucket: ""
+      # A host name, without https://.
+      endpoint: ""
+      region: ""
+      uriStyle: path
+      # Optional. The endpoint's CIDR when it is inside the private ranges that
+      # networkPolicy.externalEgress leaves out, for example a MinIO in the cluster.
+      cidr: ""
+      port: 443
+      # true when the endpoint's certificate comes from a CA of your own: put that CA in the
+      # PostgreSQL TLS Secret as s3-ca.crt.
+      privateCa: false
+    # A restore replaces the database with the backup. While it is enabled, the server
+    # and PostgreSQL Pods stop, and a Job restores the PostgreSQL volume. Upgrade again with
+    # restore.enabled=false to start them. docs/admin/backup-restore.mdx § Back up the database.
+    restore:
+      enabled: false
+      # Empty restores the latest backup and every archived WAL segment. A time, such as
+      # "2026-10-24 18:00:00+00", restores the database as it was then.
+      time: ""
+      # The restore writes every data file, and the kernel charges the written pages to this limit until they
+      # reach the disk, so it needs more room than a backup (docs/admin/sizing.mdx § Node reserve).
+      resources:
+        requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 64Mi }
+        limits: { cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi }
+    # Full backup chains to keep, each with its differential backups.
+    retentionFull: 2
+    # Schedules use UTC.
+    schedule:
+      full: "15 2 * * 0"
+      differential: "15 2 * * 1-6"
+    # pgBackRest's TLS server beside PostgreSQL, and the scheduled backup Jobs (docs/admin/sizing.mdx § Node reserve).
+    resources:
+      requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 64Mi }
+      limits: { cpu: "1", memory: 256Mi, ephemeral-storage: 1Gi }
+  # Optional: a postgres_exporter Deployment that reads PostgreSQL through the Service, with TLS, as the
+  # role hephaestus_monitor, a member of pg_monitor only. Needs DATABASE_MONITOR_PASSWORD in secret.name.
+  # With the bundled PostgreSQL, a Job of each release creates the role and sets its password.
+  # docs/admin/monitoring.mdx § Turn on database metrics.
+  metrics:
+    enabled: false
+    # The statements with the most total execution time that it reports, by query id only.
+    statementLimit: 20
+    resources:
+      requests: { cpu: 10m, memory: 32Mi, ephemeral-storage: 16Mi }
+      limits: { cpu: 200m, memory: 96Mi, ephemeral-storage: 64Mi }
+  external:
+    # The name that the server certificate holds: verify-full checks it.
+    host: ""
+    port: 5432
+    # The CIDR that holds the database, for the egress rule.
+    cidr: ""
+
+# The JVM Pods request all of their memory limit: the buildpack sizes the
+# heap from the limit, so a node that has only the request cannot hold what the JVM grows to. Each
+# size is a measured resident set plus headroom (docs/contributor/capacity-benchmark.mdx).
+server:
+  # The API, sync, delivery, and with sandbox.enabled the sandboxes' reviews and their gateway.
+  # docs/admin/sizing.mdx § Database connections owns the connections that a review holds.
+  # Each inbox handler can hold one pooled connection; the same count sizes the pool.
+  inboxClaimers: 8
+  databasePool:
+    # The chart derives the holder floor plus sync and HTTP reserve. An explicit count must hold it.
+    maximumPoolSize: auto
+    minimumIdle: 5
+  # Two servers keep reception available during a restart. The count also sizes PostgreSQL's connections.
+  replicas: 2
+  # Stops the servers for a stopped upgrade or maintenance without changing the count that sizes PostgreSQL, so
+  # PostgreSQL keeps running. The release then receives no provider deliveries. docs/admin/upgrade.mdx.
+  stopped: false
+  # How long a stopping server finishes its running reviews and claims none. A practice review's median run is
+  # 10 to 16 minutes, and its bound is 3 hours. When the drain ends, a review that still runs stops and is tried
+  # again, within its separate limit on drains.
+  drainTimeoutSeconds: 1800
+  # How long a review waits through a model provider outage or rate limit, counted from its submission. Its attempts
+  # spend no retry while it waits; past this window it ends as provider-unavailable.
+  modelOutageWindowSeconds: 7200
+  # Commit ingestion mirrors and review clones under the fabric root, on node storage. A cache: the server
+  # rebuilds it.
+  gitCache:
+    sizeLimit: 70Gi
+    # One snapshot's bound: docs/admin/helm-chart.mdx § Storage and retention.
+    snapshotLimit: 2Gi
+  # The inputs of the buildpack's memory calculator, which sizes the heap from the memory limit at each start.
+  # docs/admin/sizing.mdx § Memory headroom gives the measurements behind both defaults.
+  jvm:
+    # The share of the limit kept for native memory that the calculator does not count. With none, the heap grows
+    # past the limit and the kernel kills the container.
+    headRoomPercent: 15
+    # The threads whose 1 MiB stacks the calculator reserves: the measured peak plus a margin.
+    threadCount: 200
+  resources:
+    requests: { cpu: 500m, memory: 3Gi, ephemeral-storage: 512Mi }
+    limits: { cpu: "4", memory: 3Gi, ephemeral-storage: 72Gi }
+  # The deployment's contact for /.well-known/security.txt: one mailto:, https:// or tel: URI.
+  # Empty serves no file.
+  securityContact: ""
+  # A ConfigMap in the release namespace with the keys imprint.md and privacy.md, served as
+  # /imprint and /privacy. Empty serves the built-in placeholder. docs/admin/legal-pages.mdx.
+  legalOverrides: ""
+
+# The release's migration Job: the server image in its migrate run mode, once per revision. Its
+# context holds the data source and Liquibase only.
+migration:
+  # Disable while a restore clone receives its pre-boot lockdown.
+  enabled: true
+  databasePool:
+    maximumPoolSize: 2
+    minimumIdle: 1
+  resources:
+    requests: { cpu: 250m, memory: 1536Mi, ephemeral-storage: 64Mi }
+    limits: { cpu: "2", memory: 1536Mi, ephemeral-storage: 256Mi }
+
+# The PriorityClasses of the Pods, highest first: roles, conversations, reviews
+# (docs/admin/sandboxes.mdx § Priorities). The chart creates them, which needs permission to create
+# cluster-wide objects. Where that is not allowed, set create to false and name three classes that
+# exist, with their values in that order.
+# The release's alert rules, files/hephaestus-alerts.yml, as the rule evaluator of the cluster
+# loads them. Both read the `job` and `runtime_role` labels that the scrape sets: docs/admin/observability.mdx.
+observability:
+  alertRules:
+    # A ConfigMap with the file's groups, under the key hephaestus-alerts.yml, for a Prometheus or
+    # vmalert that mounts it in the release's namespace. Both leave out hephaestus-backups without backups,
+    # and hephaestus-postgresql-exporter without postgresql.metrics.enabled.
+    configMap: false
+    # A PrometheusRule with the file's groups, for the Prometheus Operator. Its CRD must exist.
+    prometheusRule: false
+    # Labels for both, so that the rule selector of your Prometheus finds them, such as
+    # `release: <your monitoring release>` for kube-prometheus-stack.
+    labels: {}
+  # Optional: publish the release's dashboards for an existing VictoriaMetrics. The namespace must
+  # already exist. Mount <release>-victoria-metrics-dashboards at its vmui.customDashboardsPath.
+  # With the bundled stack, leave this empty: its dashboards stay in the release namespace.
+  dashboards:
+    namespace: ""
+  # A monitoring stack in the release's namespace: VictoriaMetrics scrapes the roles, vmalert evaluates
+  # the alert rules, and Alertmanager sends the alerts. Node and cluster exporters are not part of it:
+  # docs/admin/monitoring.mdx § Run the monitoring stack.
+  stack:
+    enabled: false
+    # The node-exporter of each node as <IPv4 address>:<port>, such as 10.0.0.5:9100. The stack then
+    # scrapes them and loads the node disk and memory alerts. node-exporter runs outside the release.
+    nodeExporters: []
+    # Addresses from nodeExporters that run the host firewall policy check.
+    firewallPolicyNodeExporters: []
+    retention: 30d
+    persistence:
+      size: 5Gi
+      storageClassName: ""
+    alertmanager:
+      # Required with the stack: a Secret in the release's namespace with the key alertmanager.yml, which
+      # holds the routes and receivers. Route HephaestusWatchdog to an outside dead-man check.
+      configSecret: ""
+
+priorityClasses:
+  create: true
+  roles: ""
+  conversations: ""
+  reviews: ""
+
+# The agent sandboxes: practice reviews and conversation turns, which the server starts in their own namespace.
+# sandbox.enabled=true needs sandbox.namespace and networkPolicy.kubernetesApi. Before the release starts,
+# the platform isolation gate proves the sandbox boundary. docs/admin/sandboxes.mdx § Sandbox isolation gate.
+sandbox:
+  # The conversation turns that the whole installation runs at once. Auto uses the declared CPU
+  # budget, role requests and sandbox reservations. An explicit count overrides it. 0 stops new turns.
+  conversationTurns: 8
+  # Allocatable CPU and memory available to this release. Required for auto; explicit counts are
+  # checked when a budget is supplied. Managed clusters have no assumed aggregate budget.
+  budget: {}
+  enabled: false
+  # Required. The namespace that the operator created for this release's sandboxes alone, with the
+  # Restricted Pod Security level. Not the release namespace, and no other release's.
+  namespace: ""
+  # The memory that the sandbox nodes give review Pods. The reviews that run at once are this over one
+  # review template's request (docs/admin/sandboxes.mdx § Sandbox sizes), and its RuntimeClass
+  # overhead. The reviews tier's quota and the compositions follow. 3840Mi holds seven 512Mi reviews.
+  reviewMemory: 3840Mi
+  # One quota for each tier of sandboxes, reviews and conversations, derived from reviewMemory, the
+  # server's replicas and sandbox.conversationTurns. Conversation sandboxes
+  # can never take a review's room.
+  quota:
+    enabled: true
+  # The server's sandbox gateway, the port that sandboxes call.
+  gateway:
+    # Connections that the gateway holds open. A review holds about 54, and 170 at most.
+    maxConnections: 4096
+  # The sandbox nodes. The chart passes each value to the server as it is.
+  runtime:
+    nodeSelector: {}
+    tolerations: []
+  # The agent-sandbox controller in the release namespace, for a cluster whose admins grant it the
+  # read-only ClusterRole of the admin bundle (docs/admin/managed-cluster.mdx). Off: the cluster runs
+  # the controller of k3s-agent-sandbox.yaml.
+  controller:
+    enabled: false
+    # A platform pin, like the controller of k3s-agent-sandbox.yaml, which it equals: a chart test
+    # compares them, and scan-platform-images.ts checks that file's pin.
+    image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.15@sha256:31481ec7aaa0f41dfa051be08dd1229c33b2e81eb2c5cc6229ede91bd1f3a6f0
+    resources:
+      requests: { cpu: 10m, memory: 64Mi, ephemeral-storage: 64Mi }
+      limits: { cpu: "1", memory: 256Mi, ephemeral-storage: 128Mi }
+  # The Pod of each sandbox kind (docs/admin/sandboxes.mdx § Sandbox templates): the agent loop,
+  # its tools and the workspace in one container. The workspace counts as ephemeral storage, and the
+  # loop starts faster with at least one CPU as its limit.
+  templates:
+    # Optional. The RuntimeClass of the template Pods, and of the Pods that keep the agent image on
+    # their nodes. `gvisor` Pods keep host users (google/gvisor#13303); any other runs with
+    # hostUsers: false. Empty uses the cluster's default runtime.
+    runtimeClassName: ""
+    # The overhead.podFixed of this class, counted with each template Pod request.
+    podOverhead:
+      cpuMillis: 0
+      memoryMi: 0
+    review:
+      resources:
+        requests: { cpu: 100m, memory: 512Mi, ephemeral-storage: 1Gi }
+        limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 4Gi }
+    conversation:
+      resources:
+        requests: { cpu: 100m, memory: 384Mi, ephemeral-storage: 256Mi }
+        limits: { cpu: "2", memory: 1Gi, ephemeral-storage: 2Gi }
+
+privacyJournal:
+  # Age-based pruning applies only when backupsEnabled is false.
+  retention: 35d
+  # Set false only when this installation retains no database backups.
+  backupsEnabled: true
+  bucket: ""
+  prefix: privacy-journal/
+  credentialSecret: ""
+  endpoint: ""
+  region: us-east-1
+  port: 443
+  uriStyle: host
+  cidr: ""
+  privateCa: ""
+  objectLockDays: 0
+
+# Application settings. docs/admin/configuration-reference.mdx maps each key to its setting.
+config:
+  releaseCheckEnabled: true
+  # Corrects commit links from GitHub's or GitLab's own answer. docs/admin/correct-commit-links.mdx has the steps.
+  commitIdentityResolutionEnabled: true
+  llmUsageRetention: P400D
+  # Age at which what Hephaestus says about a person is erased: conversation entries, feedback and practice
+  # results. docs/admin/data-retention.mdx.
+  feedbackRetention: P400D
+  # How long after the default project end its project teams' submitted work is kept: one number of years, months or
+  # days from the default project end, at most 10 years, such as P6M or P0D. docs/admin/data-retention.mdx.
+  teamWorkKeepAfterProjectEnd: P6M
+  # A second currency beside USD for AI spend: empty, or EUR. docs/admin/ai-providers.mdx.
+  llmDisplayCurrency: ""
+  # Model endpoints on a private network: host names, IP addresses or CIDR ranges that provider base
+  # URLs may resolve to. Empty allows public HTTPS hosts only. docs/admin/ai-providers.mdx.
+  llmPrivateHosts: []
+  # Accept http:// base URLs for the hosts in llmPrivateHosts. Every other host still needs HTTPS.
+  llmPrivateHostsAllowHttp: false
+  # A private CA for Git providers : the Secret and key that hold
+  # the PEM file. The public CAs stay trusted. docs/admin/kubernetes.mdx.
+  privateCa:
+    existingSecret: ""
+    key: ca.crt
+  # A Git provider on a private network: host names, IP addresses or CIDR ranges that its server URL
+  # may use. Empty allows public hosts only. docs/admin/private-network.mdx.
+  scmPrivateHosts: []
+  # The organization that runs research on this instance, as the privacy notice names it.
+  researchOrganization: ""
+  # The smallest research dataset that an export may hold. At least 20: the server does not start
+  # with a lower value. docs/admin/research-program.mdx.
+  researchMinPeople: 20
+  # Who creates workspaces. ADMIN_ONLY: instance admins create them, and a GitHub App installation
+  # waits until an instance admin adopts it. SELF_SERVICE: every signed-in user can create one, and
+  # each GitHub App installation creates its own. docs/admin/github-integration.mdx.
+  workspaceCreationPolicy: ADMIN_ONLY
+  publicActivity:
+    enabled: false
+    repositoryVisibilityMaxAge: 48h
+  # Hephaestus in numbers: a public page of instance totals, released once each half-year. An instance
+  # admin can change it with PUT /api/admin/settings/public-usage: docs/admin/public-usage.mdx.
+  publicUsage:
+    enabled: false
+  # Readers' browsers report how fast pages load and respond. In the EU this can need consent or a
+  # documented legal basis: docs/admin/legal-pages.mdx.
+  pageExperienceMetrics: false
+  # Readers' browsers, signed in or not, report the failures they meet to the server's logs and
+  # metrics. In the EU this can need consent or a documented legal basis: docs/admin/legal-pages.mdx.
+  browserFaultReports: false
+  # The Browser assistant setting and its page tools (ADR 0170). Not ready for use: leave it off.
+  pageTools: false
+  # Workspace admins can connect MCP clients, such as Claude Code, to a workspace: docs/admin/mcp-clients.mdx.
+  mcpEnabled: false
+  # The mentor answers project teams' reviews: docs/admin/practice-review-operations.mdx. While this is off, a team's
+  # review waits for at most two hours and then gets no feedback from the mentor.
+  mentorReviewEnabled: false
+  # The scheduled sync of each workspace's repositories.
+  sync:
+    runOnStartup: true
+    timeframeDays: 7
+    syncCron: "0 0 * * * *"
+    cooldownMinutes: 60
+    # Historical issue and pull request backfill after the recent sync, paced by the provider's rate limit.
+    backfill:
+      enabled: true
+      batchSize: 50
+      rateLimitThreshold: 500
+      intervalSeconds: 60
+  credentialKey:
+    version: 1
+    priorVersion: ""
+    rotationEnabled: false
+  # The system key (HEPHAESTUS_SECURITY_ENCRYPTION_KEY) and its rotation: docs/admin/secret-custody.mdx § System key.
+  # The prior key is HEPHAESTUS_SECURITY_PRIOR_ENCRYPTION_KEY in the Secret.
+  systemKey:
+    rotationEnabled: false
+  auth:
+    # Step-up and passkey assurance for administration. The application default is true. Set false
+    # only as a deliberate operator decision; the chart never derives it from the environment name.
+    assuranceEnforced: true
+    bootstrapAdmins: []
+    browserExtensionIds: []
+    # OpenID Connect login providers that the server adds at its first start, keyed by registration ID:
+    # docs/admin/sign-in-with-openid-connect.mdx. Each entry needs issuer, clientId and displayName, and the Secret
+    # key OIDC_<ID>_CLIENT_SECRET. An existing provider with the same ID is never changed.
+    oidcProviders: {}
+    # An ISO-8601 instant, such as 2026-11-14T10:00:00Z. A server that starts after it makes a new JWT signing key
+    # unless one is newer: docs/admin/secret-custody.mdx § Signing key. Empty keeps the current key.
+    signingKeyNotBefore: ""
+    # docs/admin/passkeys.mdx. An empty relying party ID and origin list use the host.
+    passkeys:
+      instanceAdminRequired: true
+      workspaceAdminRequired: false
+      rpId: ""
+      allowedOrigins: []
+      # How long one passkey verification opens protected admin access.
+      adminMaxAge: 6h
+  github:
+    oauthClientId: ""
+    appId: 0
+    appClientId: ""
+    appInstallationUrl: ""
+  # Set the matching FIGMA_OAUTH_CLIENT_SECRET key in the release Secret.
+  figma:
+    oauthClientId: ""
+    allowAccountCreation: false
+  gitlab:
+    enabled: false
+    oauthClientId: ""
+    oauthBaseUrl: https://gitlab.com
+    oauthDisplayName: GitLab
+  slack:
+    enabled: false
+    clientId: ""
+  outline:
+    enabled: false
+    allowedOrigins: []
+    oauthBaseUrl: ""
+    oauthClientId: ""
+    oauthDisplayName: Outline
+  email:
+    host: ""
+    port: 587
+    # starttls on submission, usually 587, or implicit for TLS from the first byte, usually 465.
+    tls: starttls
+    # Empty connects without credentials: an internal relay.
+    username: ""
+    from: ""
+    fromName: Hephaestus
+    replyTo: ""
+    # The instance's daily send budget. Optional emails, such as product feedback notifications, count toward both.
+    rateLimit:
+      dailyCapacity: 250
+      optionalDailyCapacity: 200
+  tracing:
+    otlpEnabled: false
+    otlpEndpoint: http://localhost:4318/v1/traces
+    samplingProbability: "0.0"

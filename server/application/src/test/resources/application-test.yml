@@ -1,0 +1,166 @@
+# Minimal test configuration for Spring Boot tests
+spring:
+    # Allow test configs to override production beans
+    main:
+        allow-bean-definition-overriding: true
+    # Database configuration for tests (overridden by Testcontainers)
+    datasource:
+        # These values will be overridden by @DynamicPropertySource in test classes
+        url: jdbc:postgresql://localhost:5432/test
+        driver-class-name: org.postgresql.Driver
+        username: test
+        password: test
+        # HikariCP configuration optimized for tests
+        # Note: Pool size increased to handle REQUIRES_NEW nested transactions
+        hikari:
+            maximum-pool-size: 10
+            # Spring keeps up to 32 test contexts cached, each with its own pool; an idle one holds no connection.
+            minimum-idle: 0
+            connection-timeout: 5000 # 5 seconds (fail fast)
+            idle-timeout: 10000 # HikariCP's lowest idle timeout
+            validation-timeout: 3000 # 3 seconds
+            leak-detection-threshold: 5000 # 5 seconds for leak detection
+            connection-test-query: SELECT 1
+            data-source-properties:
+                # The shipped bound is 10 s (DatabasePoolTest). Some tests hold a lock until the bound ends, so the
+                # bound is shorter here.
+                "[options]": "-c lock_timeout=5s -c idle_in_transaction_session_timeout=60s"
+
+    # Liquibase owns the same native constraints and functions in tests and production.
+    jpa:
+        hibernate:
+            ddl-auto: validate
+        show-sql: false
+
+    # Test-specific configurations for faster shutdown
+    task:
+        execution:
+            shutdown:
+                await-termination: true
+                await-termination-period: 5s
+
+    liquibase:
+        enabled: true
+        contexts: dev
+
+    modulith:
+        events:
+            jdbc:
+                schema-initialization:
+                    enabled: false
+
+    # Security configuration for tests (minimal config)
+    security:
+        oauth2:
+            resourceserver:
+                jwt:
+                    issuer-uri: http://localhost:8081/realms/test
+
+management:
+    metrics:
+        # Spring Boot adds each context's registries to Micrometer's static registry and never removes them. A
+        # registry leads back to its context, so every closed test context stayed in the heap.
+        use-global-registry: false
+
+# Disable workspace bootstrapping during tests to prevent API calls
+hephaestus:
+    # The workspace MCP endpoint is on in the shared test context, so its tests reuse the cached context.
+    mcp:
+        enabled: true
+    # Every test serves the fixture in src/test/resources/web-app-fixture, whether or not a built web app is on the
+    # classpath under web-app/: the merge group packages one, a local build may not. The contact lets the shared
+    # context publish security.txt.
+    web-app:
+        location: classpath:/web-app-fixture/
+        security-contact: mailto:security@hephaestus.build
+    # Tests run background work by calling it, so no scheduler or claimer races them (ConditionalOnBackgroundWork).
+    background-work:
+        enabled: false
+    conversation-loop:
+        secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    consent:
+        research-organization: AET
+    auth:
+        passkeys:
+            rp-id: localhost
+            allowed-origins: http://localhost:4200
+        rate-limit:
+            enabled: false
+        # The development extension key's id: installed-client sign-in and its CORS origin under test.
+        browser-extension-ids: ijkajblcbajjpjbknfgdiiiljipafiko
+    # Agent off in tests, pinned here rather than left to application.yml's AGENT_ENABLED default: the
+    # tests that need a resubmitter or the job event listener build it by hand, and some register a
+    # bean of the same type, so a leaked AGENT_ENABLED=true from server/.env would make the production
+    # bean a second candidate and let it settle signals before the test does.
+    agent:
+        # Context pausing does not wait for deliberately leased fixture runs. Drain tests set their own bound.
+        drain-timeout: 0s
+        enabled: false
+        capacity:
+            # One Hephaestus slot, as a deployment with one worker that runs one turn: a question that a worker may start
+            # says that Hephaestus answers other questions once any turn runs. Tests leave turns running, so a test that
+            # needs a free slot builds its own ConversationTurnWaits, and a test's claims take no cap of their own.
+            turns: 1
+    # Each item event reaches its readiness edge at once; the quiet window's own tests open one.
+    item-event-ledger:
+        quiet-window: 0s
+        pull-request-quiet-window: 0s
+    security:
+        # 32-char (256-bit) AES key for CredentialBundleConverter under test.
+        # Encrypted credential blobs only persist when a key is configured; without
+        # this, integration tests that go through ReplaceToken.replace
+        # fail at the boot stage where the converter requires a key.
+        encryption-key: test-encryption-key-32-bytes-aes
+        credential-encryption-key: test-encryption-key-32-bytes-aes
+    workspace:
+        init-default: false # Disable PAT workspace bootstrap
+        creation-policy: SELF_SERVICE
+    # The state key is required by HmacOAuthStateService at boot. Without it the integration framework can't construct.
+    connections:
+        oauth-state:
+            key: test-oauth-state-hmac-secret-not-real
+        webhook:
+            signing-key: test-gitlab-routing-key-not-real-0123456789
+    integration:
+        github:
+            webhook-secret: test-github-webhook-secret-not-real-0123456789
+            # A finished rotation, as for Slack below.
+            webhook-secret-previous: test-retired-github-webhook-secret-not-real-0123456789
+            webhook-secret-previous-until: "2026-01-01T00:00:00Z"
+            # A bound installation names its App. Without a signing key, the App stays unconfigured and calls nothing.
+            app:
+                id: 1
+        slack:
+            enabled: true
+            signing-secret: test-slack-signing-secret-not-real
+            # A finished rotation: a server that starts after the end time accepts only the present secret.
+            signing-secret-previous: test-retired-slack-signing-secret-not-real
+            signing-secret-previous-until: "2026-01-01T00:00:00Z"
+        # Suite-wide so GitLab @ConditionalOnProperty beans load in the base context — the GitLab
+        # tests no longer need a per-class @TestPropertySource (which forked a context each).
+        gitlab:
+            enabled: true
+            default-server-url: https://gitlab.lrz.de
+    cors:
+        allowed-origins:
+            - http://localhost:4200
+    webapp:
+        url: http://localhost:4200
+    # Sync configuration for tests
+    sync:
+        run-on-startup: false
+    fabric:
+        root: ${java.io.tmpdir}/hephaestus-test-git-repos
+    git:
+        enabled: false
+
+# Logging configuration for tests.
+# One flat key, not a nested tree: the package this raises above `root: WARN` was spelled out branch by
+# branch and kept pointing at the pre-rename `de.tum.in.www1` long after it stopped existing, matching
+# nothing. Because Spring's LoggingSystem reconfigures Logback for the whole JVM, the first
+# context-booting test in a test JVM left every later test in that fork at WARN — which is how a
+# unit test asserting on an INFO line passed alone and failed in the tier.
+logging:
+    level:
+        root: WARN
+        "de.tum.cit.aet.hephaestus": INFO

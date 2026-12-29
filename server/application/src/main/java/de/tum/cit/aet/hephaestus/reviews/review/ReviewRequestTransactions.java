@@ -1,0 +1,51 @@
+package de.tum.cit.aet.hephaestus.reviews.review;
+
+import de.tum.cit.aet.hephaestus.agentruns.spi.ConversationContextShare;
+import de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnServerRole;
+import de.tum.cit.aet.hephaestus.work.api.ItemIndexService;
+import java.util.function.Supplier;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+/** The short transactions of a review request and of the event review that asks for one. Their fetches run between. */
+@Component
+@ConditionalOnServerRole
+@RequiredArgsConstructor
+public class ReviewRequestTransactions {
+    private final ConversationContextShare context;
+
+    private final ItemIndexService items;
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockItem(long workspaceId, long itemId) {
+        items.lock(workspaceId, itemId);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockItemIfPresent(long workspaceId, long itemId) {
+        return items.lockIfPresent(workspaceId, itemId).isPresent();
+    }
+
+    @Transactional(readOnly = true)
+    public <T> T read(Supplier<T> unit) {
+        return unit.get();
+    }
+
+    @Transactional
+    public <T> T write(Supplier<T> unit) {
+        return unit.get();
+    }
+
+    @Transactional
+    public void run(Runnable unit) {
+        unit.run();
+    }
+
+    /** Shares the workspace's context fence until the running transaction ends; {@code false} while an erasure holds it. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean tryShareContext(long workspaceId) {
+        return context.tryShare(workspaceId);
+    }
+}

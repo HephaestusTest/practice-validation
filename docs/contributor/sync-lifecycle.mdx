@@ -1,0 +1,1088 @@
+---
+title: Sync lifecycle
+description: How repository activity is ingested, backfilled and kept current.
+---
+
+What each integration actually does at every phase of its life, from first connect to erasure.
+Companion to [ADR 0094](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0094-a-provider-mirror-changes-only-on-a-definitive-answer-and-a-tombstone-is-not-an-erasure.md),
+which records *why* the two deletion semantics are separate.
+
+## The cohesive principle
+
+Every integration consumes the vendor's own machine-readable contract, and Hephaestus hand-writes
+only transport policy — retries, rate-limit accounting, pagination bounds, tenancy, consent.
+
+| Integration | Contract | Generated from |
+| --- | --- | --- |
+| GitHub | GraphQL schema | GraphQL Codegen Gradle plugin → `…scm.github.graphql` |
+| GitLab | GraphQL schema | GraphQL Codegen Gradle plugin → `…scm.gitlab.graphql` |
+| Slack | Official SDK | `com.slack.api:slack-api-client` |
+| Outline | OpenAPI spec | OpenAPI Generator Gradle plugin → `spec3.yml` + `outline-supplement.yaml` |
+
+`vp run schema:github`, `schema:gitlab`, and `schema:outline` refresh schemas and specs.
+No integration hand-rolls a vendor DTO.
+
+## The matrix
+
+| Phase | GitHub | GitLab | Slack | Outline |
+| --- | --- | --- | --- | --- |
+| **Initial sync** | When access begins, `ConnectionSync` runs one `INITIAL` job. For an App installation, the job first reads the repositories of the installation and adds their monitors. A server start runs a sync only for a connection that was active before it. A new connection always runs its full first sync, also when `hephaestus.sync.run-on-startup` is false. When GitHub ends a suspension while the workspace is active, the same listener starts one `INITIAL` job, also when `hephaestus.sync.run-on-startup` is false. A server start that finds the end of the suspension adds no sync of its own. When an admin resumes a workspace, `WorkspaceActivationService` starts it as a server start does, and with the full sync also when that setting is false. | When access begins, `ConnectionSync` calls `GitLabInitializationService.syncNewConnection` to discover projects and monitors. Then run the full sync: the same `GitLabScopeSync` body that the periodic reconcile and **Sync now** run. When `hephaestus.sync.run-on-startup` is true, a server start runs it too, except for a connection whose last successful `INITIAL` or `RECONCILIATION` job finished within `hephaestus.sync.cooldown-minutes`. An admin's resume of the workspace runs it with the same cooldown, also when `hephaestus.sync.run-on-startup` is false. A new connection always syncs. An `INITIAL` sync links commits to every merge request. Other runs link only merge requests updated since the repository's watermark, less five minutes. Each run moves a repository's watermark only after its link pass completes. A link pass that fails on every run holds the watermark, and the job warns on each run. On activation, `ConnectionUpkeep` in Connections checks the token and then registers the group webhook. It does not wait for the discovery. Where GitLab refuses group webhooks (403 or 404), `GitLabWebhookSetup` plans one webhook on each monitored project instead. Every 5 minutes `ConnectionUpkeep` compares the stored webhooks with the monitors, and asks GitLab only if a webhook is missing or no longer needed. A webhook that is not confirmed is an open problem of the connection (`WEBHOOK_UNAVAILABLE`). `WebhookRegistrar` asks again after 5 minutes. The wait doubles with each try, up to one hour. A new token starts the check at once, and another set of monitored projects ends the wait. When a webhook delivers again after a gap, `ConnectionSync` starts a `RECONCILIATION` job. Each sync discovers the projects again. It links the organization and monitors the projects that it found, and warns if the discovery is not complete. A complete discovery reaches the end of the group listing and direct-project pass, and matches GitLab's project count. The inbox admits events of the ACTIVE connection even for projects not yet discovered. At delivery time, `GitLabRouteWrites` reads an unknown project from GitLab for `GitLabEventInterceptor`. It checks the stable ID and connected-group membership. Only when repository selection permits it does it create or reconcile the monitor. | **None at connect.** Ingestion is per channel and starts at activation, one retention window before the consent announcement. | When access begins, `ConnectionSync` asks for an `INITIAL` job, and [a server takes it](#a-sync-job-continues-after-a-restart). On activation, `ConnectionUpkeep` in Connections registers the webhook subscription. |
+| **Live updates** | `POST /webhooks/github` → `github.<owner>.<repo>.<event>`. Repository-lifecycle events ride `github.<owner>.?.repository`. | `POST /webhooks/gitlab/connections/{connectionId}/{keyId}/{routeId}` for the group webhook, or the project webhooks, that Hephaestus registers on connect. `X-Gitlab-Token` carries a `GitLabWebhookSecretToken` signed with `HEPHAESTUS_CONNECTIONS_WEBHOOK_SIGNING_KEY` and bound to that connection, key, route, registration and webhook. A project webhook is also bound to its project. The receiver rejects a supplied `X-Gitlab-Instance` that differs from the signed origin. It does not use that header to select a workspace. `GitLabSubjectKeyDeriver.deriveConnectionSubject` publishes `gitlab.?connection.<connectionId>.<event>`, independent of payload paths. Admission checks the active connection, workspace, configured GitLab instance, group and current webhook before it stores an event. GitLab has no shared endpoint. | Events API → `slack.<team>.<scope>.<event>`. Consent re-checked per message. | Vendor webhook subscription → `outline.<subscriptionId>.<event>`. |
+| **Periodic reconcile** | `hephaestus.sync.cron`, default daily 03:00. The production profile and the chart run it each hour. Per-repository cooldown. | Same cron and scheduler shape. | `hephaestus.integration.slack.sync.cron`, default daily 04:00 — replays `conversations.history` for ACTIVE channels. | `hephaestus.integration.outline.sync.cron`, default every 6 h. [`SyncRuns`](#a-sync-job-continues-after-a-restart) reads collections that still wait between two of these runs. |
+| **Backfill** | Supported. Scheduled cycle gated by `hephaestus.sync.backfill.enabled` (off by default, on in the production profile and the chart). Manual backfill always offered and loops until complete or canceled. | Supported. One batch per pending repository per click. The scheduled cycle drains the rest at its 5-minute cooldown. | **No separate backfill.** The first read after activation covers one retention window before the consent announcement. A resume never fetches the pause. | **Not supported.** The reconcile is a full enumeration. There is no older horizon to walk. |
+| **Upstream deletion** | `RECONCILIATION` sweep tombstones issues/PRs (fail-closed), and deletes an issue that GitHub calls deleted. The webhooks `issues.deleted`, `issue_comment.deleted` and `pull_request_review_comment.deleted` delete the row and keep the ID of the item, also if the mirror has no row. `repository.deleted` webhook removes repo + monitors. | `RECONCILIATION` sweep tombstones issues/MRs, deletes an issue or MR that GitLab says does not exist, and removes deleted issue/MR notes, including diff notes. Each parent requires a complete REST note listing with consistent pagination counts. Incomplete parents remove nothing. GitLab sends no issue/MR or note-deletion webhook. | **No inference from absence.** `message_deleted` → tombstone. `channel_deleted` → erase our copy. `channel_archive` / `channel_left` → PAUSED. | `RECONCILIATION` only: a **clean** full enumeration tombstones that collection's vanished documents (fail-closed). `collections.delete`, and a `documents.delete` or `documents.permanent_delete` that shows the document as deleted at a time, tombstone immediately, also in a suspended workspace. A collection that is missing from the catalog only gets an error: no sync tombstones its documents. |
+| **Erasure on disconnect / purge** | `ScmWorkspaceContentEraser` — hard delete, orphan-guarded. `installation.deleted` erases nothing. It closes the workspace (`workspace.closing_at`) only if it ends the active connection of the workspace (`ProviderUninstalls#record`). An event for a connection that ended before, or that another connection replaced, changes nothing. An installation on the same organization or personal account reopens a closed workspace. | Same eraser. Disconnect is GitLab's **only** erase trigger (no vendor uninstall signal). | `SlackDataEraser` — hard delete of messages, threads, monitored channels and consent. It runs right after a disconnect. After a removal of the app, `ConnectionDataSweeper` runs it on the erasure date (`connection.erase_after`). A person's choice about their channel messages stays on disconnect and ends with the workspace purge. It also erases the content of every Hephaestus entry written in Slack, stops their running turns, and clears the Slack identity of conversations. | Hard delete of `outline_document` and `outline_collection` + webhook deregistration. |
+| **Rename / transfer healing** | Real time within the same owner: the mirrored row and **every** monitor are re-keyed by the stable `repository.id`. Cross-owner transfer heals on the next reconcile. The provider can show another repository at the path of a mirrored one. Then the older copy and its monitors at that path get the path `<path>~<native ID>` until its own next sync. A long path loses its end. | A project rename or move inside the connected group arrives on the connection subject. Admission re-keys the project by native ID. For a move out of the group, `GitLabRouteWrites` reads the group and the project by their IDs. It removes the monitor only when the project is not below the present path of the group. If GitLab does not answer, the inbox delivers the event again. A sync, and an event about a project outside the stored path, first reads the connected group by its ID. `GitLabOrganizationLinkService#storeGroupPath` then stores the present path for the workspace and the group in one transaction. A hook names the group by its ID and not by its path, so it stays the same. If GitLab shows another project at the path of a mirrored one, the older copy and its monitors move as in the GitHub column. | Channel rename handled on the consent/monitored-channel record. | Documents are keyed by `documentId`. A title or collection rename is ordinary metadata. |
+
+## The rules the matrix depends on
+
+### GitHub App repository discovery
+
+The comparison with the installation runs at a server start, for a new connection, and when a suspension ends.
+Each scheduled or manual sync also starts with it, so a sync corrects the monitors after a missed event.
+
+The comparison can remove a monitor when a complete, nonempty GitHub installation list omits its repository.
+The list decides by repository ID. The filters `hephaestus.sync.filters.*` stop the synchronization of a repository and remove no monitor.
+Hephaestus reads every page and checks that the count of distinct repository IDs matches the total on each page.
+
+If the list is incomplete or empty, or the comparison fails, the sync job warns and keeps the existing monitors and mirrors.
+A scheduled or manual sync then continues with them.
+
+A sync that finds the same repositories publishes `MonitoredRepositoriesConfirmedEvent`, and running Hephaestus turns go on.
+It ends the running turns of the workspace only if a repository is added or removed (`RepositoryMonitoringChangedEvent`), or is no longer public (`AgentContextChangedEvent`).
+
+### GitHub issue relationships
+
+The sync of blockers and sub-issues skips unavailable repositories.
+It finds each repository by its GitHub ID and checks that ID on each page before it changes issues or links.
+If the ID is absent or different, the sync stops for that repository. Earlier pages stay applied.
+
+### Partial metadata updates preserve known values
+
+An update can omit counts and discussion-lock state. On an existing issue, pull request or merge
+request, an absent value preserves the stored value. An explicit zero count or unlocked state
+replaces it. Insert defaults apply only to new rows. The commit, line and file counts below have their own rule.
+
+The GitHub events of a review, a review comment and a review thread carry a pull request without its counts and without `merged`.
+A merge time is a merge, also when the flag is absent.
+The commit, line and file counts of a pull or merge request describe one diff:
+
+- A payload without the counts keeps the stored ones for the same head and target. With another head or target, the counts become unknown.
+- A new row has known counts only when its payload carries all four.
+- `read_whole_at` holds the time of the last read that carried all four for the stored head and target.
+  A row without this time and without commits has unknown counts. A row from before this column has known counts when it has commits.
+
+Reviews, conversations and practice scripts leave out a count that is not known.
+
+A GitHub sync first reads the changed pull requests of a repository.
+After a complete pass, it tries to read up to 20 live ones with unknown counts again by number.
+It does this also when no pull request changed since the last sync.
+It chooses them at random, so those whose read always fails do not keep the others out. A critical rate limit stops it.
+A GitLab merge request sync fills in the counts of each merge request that it reads.
+
+The repair of the activity ledger adds the merge of a pull request that has a merge time.
+It removes the entry that the same pull request was closed. An entry from before the merge stays, unless it has the closing time that is stored now.
+
+GitLab merge request sync treats an absent or failed count or lock field as unknown. Each field is
+checked at its own GraphQL error path, so an error in one field does not discard valid sibling
+values. An unknown note count cannot skip discussion sync.
+The commit, line and file counts are an exception. If one of them fails, the others are stored only when the row
+has known counts for the same head and target. Otherwise all of them are unknown until a read carries all four.
+
+### GitHub commit metadata
+
+A push or a sync reads the authors, committer and pull requests of each new commit.
+Only GitHub sync uses `git_commit.metadata_state`. The column records the result of the read.
+If GitHub refuses the check state, the sync still stores the contributors and pull request links.
+
+If GitHub reports an error for an author or the committer, the sync skips that person and retries the commit.
+An error for the author list affects all authors on that page.
+An error for one author does not affect the other authors.
+If GitHub reports no account for a person, the sync can use their email address to check for erasure.
+
+- New commits start with `PENDING`. A missing commit, an error in either list or the committer, or an incomplete page gives `FAILED`.
+  This includes a page without the cursor for the next page.
+  The next run reads both lists again from the first page. It can write the same contributor or link again without a duplicate.
+- When both lists are complete and the committer has no error, the state becomes `COMPLETED`. This includes commits without a contributor.
+  If the credential changes between pages, the sync stores each page with its own grant.
+  The commit stays `PENDING` until a sync reads both lists with one credential.
+  An erasure can remove contributors without a change to the result of a complete read.
+- If a list needs more than 10 pages after its first page, the state becomes `PAGE_LIMIT` unless a read failed.
+  The sync leaves these commits and completed commits alone.
+
+A push or a sync reads pending commits before failed commits.
+Older commits start with `NULL`.
+The sync reads them only if they have no contributor row and no parent count.
+A known parent count shows that an earlier sync read the commit.
+After the first read, the stored state controls retries.
+
+### A sync reads all commits of a GitHub pull request
+
+A clone has only the commits that a branch or a tag reaches.
+GitHub names the pull requests of a commit only while they are open or merged.
+So a GitHub sync also asks for the commit list of a pull request (`GitHubPullRequestCommitSyncService`).
+
+- `commits_read_head` holds the head for which the whole list was read, stored and linked.
+  All commits of the pull request are known while this is still its head.
+- The list holds the commits that the target does not have. So another head or another target empties the column.
+  A move of the row to another repository also empties it, because the commits stay in the first one.
+  Each of these changes also empties `commits_unlisted_head`.
+- The sync writes it in the transaction that stores the list.
+  It writes nothing if GitHub gave fewer commits than it counts.
+  It also writes nothing if the head or the target changed during the read.
+- GitHub lists at most 250 commits. If it counts more, `commits_unlisted_head` holds the head.
+  The sync stores nothing from that list, and does not ask again for that head and target.
+
+After a complete pass, the sync reads the list of each pull request whose list is not read.
+A pull request counts if it changed since the last sync, or in the last `hephaestus.sync.timeframe-days` days.
+An older one counts if an event started a review of it in this workspace.
+A review that began without an event of the pull request does not count.
+
+A critical rate limit stops the reads, and so do three failed calls in a row. This does not fail the sync.
+A later sync reads the lists that are left, while their pull requests still count.
+Another pull request waits for its next change. Until then its commits are not known as complete.
+
+The sync stores a new commit from the list without its text, and does not publish `CommitCreated` for it.
+It links an author or committer who is a stored user.
+The author and commit enrichment runs later in the same sync. It brings the other people and the text.
+A later capture fills in the stored commit without publishing `CommitCreated`.
+
+### A provider limits requests
+
+For ordinary GitLab GraphQL requests, each server remembers the retry deadline for the endpoint and credential.
+For GitHub, `ProviderLimits` keeps the deadline for each credential.
+A spent count stops only the calls of that count, REST or GraphQL.
+A secondary limit stops each call with that credential.
+
+A request before that deadline returns the same limit without contacting the provider.
+The shared page reader waits up to two minutes and retries the same page once.
+The wait does not use the request timeout.
+Some sync loops, such as GitHub issue sync, can wait longer or retry again within their own limits.
+Sync does not retry a mutation this way.
+
+A GitHub installation keeps its deadline when its token changes.
+A different credential can continue to sync.
+A rate limit does not prove that a repository is missing.
+
+### A refused credential pauses the sync
+
+While Slack refuses the bot token, `ActiveConnections.MessageTeams.findUse` names no team, so no sync, review or answer uses the stored Slack data.
+`SlackBotTokenRevocationService.checkRefusedTokens` asks Slack again, because no Slack sync does.
+Only the answer that the token has ended starts the removal.
+
+A GitHub or GitLab connection whose provider refused its credential (`CREDENTIAL_REFUSED`) is not eligible for sync.
+A GitHub connection whose App is suspended (`PROVIDER_SUSPENDED`) is not eligible either.
+`WorkspaceSyncTargetProvider` applies this rule to the session list, to a single session, and to `isScopeActiveForSync`.
+Thus, the scheduled sync, a manual sync, the backfills and the push fetches stop for that workspace.
+A GitLab run that sees the refusal stops before its next repository.
+
+A GitHub refusal is an HTTP 401 on a REST or GraphQL call made with the stored personal access token (`GitHubCredentials.refused`).
+A 403 refuses one call, not the token, and an installation token has no stored copy, so neither records `CREDENTIAL_REFUSED`.
+`ConnectionProblemService.observeCredential` ignores a refusal of a token that was already replaced.
+`ConnectionProblemService` logs the change once, and `workspace.sync.paused` counts each paused sync.
+
+GitHub also answers 403 when an App installation gets no token.
+If the answer names no limit, `GitHubAppTokenService` reads the installation to learn why.
+A suspended installation gives `InstallationSuspendedException`, and GitHub sends an event that records `PROVIDER_SUSPENDED` at the connection.
+Any other one gives `InstallationRefusedException`, and the connection reports `PROVIDER_REFUSED`.
+This problem does not stop the sync, because only the next request for a token can end it.
+It ends with a new token, or when that request finds that the installation is suspended.
+
+A replaced credential clears the problem.
+For each tool, a new credential in place of a refused or unreadable one also starts a `RECONCILIATION` job, if the workspace is active.
+`ConnectionUpkeep` checks the webhooks first and then publishes `ConnectionAccessRestoredEvent`, so one job also reads what a missing webhook did not deliver.
+If a webhook is confirmed only later, that starts a job of its own.
+If a later call with the same GitLab, Outline or Slack token is accepted, the server also requests a sync to read what it missed. While the problem is open, `ConnectionUpkeep` asks GitLab about the token every 5 minutes.
+
+Webhook events that need the refused credential [wait in the inbox](./ingest-durability.mdx#an-event-that-waits-for-a-credential).
+
+An Outline refusal is an HTTP 401, or an HTTP 403 with the error `user_suspended`. `OutlineApiClient` observes each answer to a call that uses the stored key.
+A scheduled Outline sync still runs after a refusal, and an accepted call clears the problem.
+
+### The problems of a connection
+
+A connection keeps each of its problems until that problem ends.
+The end of one problem does not change the others, and an alert about a problem stays valid until that problem ends or starts again.
+Whether a sync stops depends on the types of the problems, never on the one that a page shows.
+
+The server decides once which problem an admin fixes first, and each surface shows that answer.
+`ConnectionProblems.of` lists the problems that apply, in the order of `ConnectionProblemType`, and `ConnectionProblems.first` gives the one that a page shows.
+That is the first in this order, but a problem of only some projects comes after all others.
+It returns no problem for a connection that is not `ACTIVE`.
+
+| Source | Problem types | `since` |
+| --- | --- | --- |
+| `connection.credentials_reencryption_failed_at` | `CREDENTIAL_UNREADABLE` | That column |
+| `connection.problems` | All others | `since` of that problem |
+
+`credentials_reencryption_failed_at` has its own column, because the key rotation skips the rows that have it, inside its own row locks.
+It also marks a stored value that no request needs, such as the one of a GitHub App or of an ended connection.
+`ConnectionProblemService` is the only writer that reports one of the other problems.
+A problem that an earlier release stored can have no time.
+A reader proof names a refused credential `CREDENTIAL_REVOKED` in the view `repository_proof`.
+
+The connection counts each change of the access that it reads repositories with, in `connection.repository_access_generation`.
+A proof stores the connection and this number, and counts only while both are current.
+Read a proof from `repository_proof`, and never from the columns of `repository_to_monitor`: they can hold the proof of an earlier access.
+`RepositoryProofCleanup` deletes the stored readers of an earlier access before the change commits. No access depends on it.
+
+`ConnectionProblems.action` is the only mapping from a problem and a credential type to the action that repairs it.
+The API answers, the web app and `WorkspaceAlertEmailListener` use its result.
+Each action must succeed in the state that offers it: `ConnectionProblemActionIntegrationTest` sends the request of each action.
+`SyncStatusService` reports an active connection with a problem as `DEGRADED`, or as `FAILED` when its last job failed.
+
+### Fail-closed: an incomplete listing deletes nothing
+
+A sweep may tombstone only what a **provably complete** upstream listing omits.
+`UpstreamListing.complete()` starts `false` and becomes true only on one clean exit.
+Pagination must reach `hasNextPage == false`.
+There must be no rate-limit abort, GraphQL error, exception, page-cap truncation, or cancellation.
+The node count must equal the server's own `totalCount`.
+
+On GitHub, each page must also carry the ID of the mirrored repository.
+The query asks by name, and GitHub gives a free name to another repository.
+
+A complete listing also shows an item again that a sweep hid by mistake.
+It must name the provider ID of the hidden item, not only its number.
+A confidential GitLab issue stays hidden, and so does an item that something hid while the sweep read the listing.
+An ordinary sync cannot do this for an item that nobody edits, because it reads only what changed.
+
+Both sweeps skip a repository that the provider no longer finds.
+
+Any doubt skips the entity class entirely. A partial listing is never merged with a
+previous one.
+A repository that switched its issues or its pull requests off is not a doubt.
+Its listing deletes nothing, as in any skip, but the job has no warning for it.
+The sweep's summary counts these repositories, because a nightly warning for a setting that the owner chose teaches the admin to ignore warnings. Outline's equivalent: a truncated enumeration throws rather than returning a short
+list, and a budget-exhausted pass tombstones nothing.
+
+The GitHub syncs of labels, milestones, teams, organization members and issue types also remove what a list omits.
+They check on every page the ID of the repository, organization or team that holds the list (`GitHubListedPage`).
+The first page of the members is different: it also names the organization that they belong to.
+A page with another ID, or without `pageInfo.hasNextPage`, ends the list as incomplete.
+An incomplete list removes nothing.
+
+A list of organization members in which a member has no role is also incomplete.
+GitHub gives such a list, with only the public members, to a token whose owner is not in the organization.
+An incomplete list of members also ends no membership of a workspace.
+It brings back a former member whom it names, as `MEMBER`, unless they left themselves or were an owner.
+
+A team row refers to its organization by ID, because a provider can give a login or a path to another organization.
+The team sync sets the organization from the list that names the team.
+A row without an organization belongs to no workspace, and no sync removes it.
+The next team list that names it by its provider ID sets the organization.
+
+`team.organization_missing_since` holds the time of the upgrade that found no organization for a team row.
+`UnclaimedTeamRetentionJob` deletes the row 30 days after that time.
+It keeps the row longer while a workspace with settings for the team has not finished a team sync since then.
+
+One connected GitLab group can contain another one, and then both list the same subgroups.
+The group that stored a team first keeps it while GitLab shows that group among the parents of the team.
+`GitLabTeamSyncService` compares the parents by ID. If GitLab does not show all of them, the team stays where it is.
+GitLab leaves out a parent that the token cannot see. So a missing parent clears the stored one only for a top-level group.
+
+GitLab checks the project ID on every page of the issue and merge request listings.
+Another project can take the same path after a rename.
+The note listing and the confirmation of each missing note use the numeric project ID in the URL.
+
+GitLab note reconciliation uses the flat REST notes endpoint for both issues and merge requests,
+including diff notes. It walks every live mirrored parent, not only recently updated work. It requires
+explicit `X-Page`, `X-Next-Page`, and an unchanged `X-Total`, and the unique note count must equal that
+total. Missing headers, duplicate IDs, a changed count, failed pages, cancellation, or the page cap
+leave that parent's notes untouched. GitLab can omit count headers for large listings. Those parents
+are not reconciled.
+
+A pass over notes, issue links or team members ends when two items in a row fail through an outage or a limit
+(`RepeatedOutage`). The client repeats each read during an outage, so a longer pass would wait for each item
+that is left. A single item that always fails does not end the pass. Each pass reads its items in a random order.
+Thus two neighbors that always fail do not end every pass at the same place.
+
+The reconciler captures candidates before listing, so notes inserted during the pass survive.
+A note that is younger than ten minutes is no candidate, because a GitLab replica that is behind does not return it yet.
+Every missing candidate must also return 404 on a direct note read: offset pages can shift without changing their
+total. A successful read or any failed confirmation keeps that parent unchanged.
+
+The listing and the direct reads select the parent by its number, and GitLab can give that number to another item.
+Each listed note must name the native ID of the stored parent in `noteable_id`.
+An empty listing names no parent.
+
+Thus, before it deletes a note or an empty thread, the reconciler also reads the issue or merge request itself.
+It reads the item before the first direct note read and again after the last one.
+Both times, GitLab must return the native ID of the stored parent.
+If the ID differs or the read fails, the reconciler deletes nothing for that parent and counts it as unverified.
+A different ID is also a refusal by `GitLabItemIdentity`.
+
+One gap remains: a GitLab replica that is behind can still return the original item on the last read.
+The number can then change hands without a sign, except when a listed note names the new item.
+
+The reconciler removes deleted review notes with their reply references. It also removes empty mirrored threads.
+Future evidence capture and Hephaestus reads no longer include them. Previously captured review snapshots
+remain immutable under their existing retention policy.
+
+### A missing issue or merge request is deleted only on proof
+
+An erasure cannot be undone, so absence from a complete listing is not enough for it.
+`DeletedIssues` asks the tool for each missing issue itself. In GitLab it does the same for each missing merge request.
+It uses the access that read the listing.
+
+It also asks for the repository, before and after them.
+An item is erased only if the tool says that it does not exist.
+The tool must also show the same repository both times.
+In GitLab, an item that Hephaestus stored in the last ten minutes waits for a later pass.
+A GitLab replica that is behind does not return a new item yet.
+The time of the last write counts (`last_sync_at`), not the creation, because an imported item can be older in GitLab.
+
+| Tool | The item does not exist | The repository is shown |
+| --- | --- | --- |
+| GitHub | HTTP 410. A 404 can also be a lost permission, and a 301 is a moved issue | Same ID and name, and its issues are on |
+| GitLab | GraphQL gives no item for its ID and counts none with its number, and the same answer shows the author in a state other than `banned`. The stored type of an issue is `Issue`, `Incident` or `Task`. GitLab hides each item of a banned person, and an epic or a requirement without its license or setting | Same ID and path, its issues or merge requests are on, and the token has a role that sees all of them. For issues this is Planner or higher, because a lower role cannot see each confidential issue. For merge requests it is Reporter or higher. The token also names its scope `api`, because GraphQL gives a fine-grained token without the permission no item and no error |
+
+Every other answer leaves the tombstone. A limit, a refused token or an outage also marks the job as incomplete.
+An empty listing starts the same questions, but never sets a tombstone.
+One pass asks for at most 100 issues and 100 merge requests of a repository, in random order.
+Nobody can delete a pull request in the interface or the API of GitHub, so a missing one only gets its tombstone.
+
+### Reconciliation-only: an `INITIAL` job never infers a deletion
+
+`INITIAL` jobs never sweep for absent items.
+A mirror still under population has nothing stale in it.
+A set difference would treat every row not yet fetched as an upstream deletion. For the same reason, the API rejects a manual `INITIAL`. Only `RECONCILIATION` and `BACKFILL` are client-triggerable.
+
+This holds **uniformly across every integration that infers deletion from absence**, not just the SCM
+pair. Each runner forwards its `SyncJobType` rather than dropping it, and the inference sits behind a
+`type == RECONCILIATION` gate: `GitHubScopeSync` / `GitLabScopeSync` before the
+deletion sweep, and `OutlineDocumentSyncService#syncOneCollection` before `tombstoneVanished`. Slack
+needs no `type` gate, and its runner does not use `type`. It compares only rows that it already stores
+with a complete read of their range. A mirror that is still filling cannot read as a deletion.
+
+The two guards are independent, and both must hold before the absence of a document sets a tombstone.
+The enumeration must be provably **complete**, *and* the job must be a **`RECONCILIATION`**. A budget-exhausted or
+truncated Outline pass therefore infers no deletion even on a reconcile.
+
+Outline has a third guard, because one pass reads its live list and its archived list one after the other.
+A document that somebody restores from the archive between the two reads is in neither list.
+So `OutlineDeletionSweep#tombstoneVanished` asks `documents.info` for each absent document before it clears it.
+It also clears a document that Outline refuses to the key.
+Outline gives the same answer for a document in the trash that the user of the key cannot restore.
+
+A collection that is absent from `collections.list` can also be hidden from the key.
+Hephaestus clears its documents only if `collections.info` answers that the collection does not exist.
+This answer is a proof and not an inference, so `OutlineDeletionSweep#clearDeletedCollections` needs neither guard. It also runs in an `INITIAL` job.
+
+### Tombstone ≠ erasure
+
+For issues and merge requests, two operations have distinct triggers and deliberately share no code.
+
+| | Issue and merge request drift tombstone | Mirror erasure |
+| --- | --- | --- |
+| Cause | A reconcile pass observes an item missing upstream | Admin disconnect, or workspace purge |
+| Effect | `deleted_at` marker. The row keeps its text | Hard `DELETE`, including of tombstoned rows |
+| Reversible | Yes — `upsertCore` clears `deleted_at` when a sync reads the item again, and the next sweep clears it when a complete listing names the item | No |
+| Basis | Sync fidelity | The lawful basis for holding the mirror is gone |
+
+A tombstoned row is still queryable retained personal data, so a tombstone can never implement the
+disconnect trigger. A hard delete destroys data that the drift sweep expects to restore.
+Thus, erasure can never implement the issue or merge request drift path.
+The deletion of an issue or a GitLab merge request is the exception to the first column.
+`DeletedIssues` erases the row on a deletion event or on proof. Notes have no tombstone model:
+the per-parent reconciliation described above removes their mirror rows instead.
+
+There is no entity-level soft-delete filter.
+Each surface decides whether reads honor a tombstone or keep returning the row as a historical record.
+See [ADR 0094](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0094-a-provider-mirror-changes-only-on-a-definitive-answer-and-a-tombstone-is-not-an-erasure.md), decision 8.
+
+### Erasure is orphan-guarded
+
+SCM tables carry no `workspace_id`: `repository` and its cascade are instance-global and shared
+between workspaces monitoring the same source repository. Thus, `ScmWorkspaceContentEraser` removes *this* workspace's `repository_to_monitor` rows, then flushes.
+It delegates each repository to `UnusedRepositories#deleteIfUnused`.
+**Only** if no monitor anywhere points to the repository, this method deletes the local clone.
+It then publishes `RepositoryAboutToBeDeletedEvent` and drops the row.
+
+Reads scope SCM work to a workspace the same way: through its `repository_to_monitor` rows.
+A monitor stores the repository name, but a name is unique only per provider.
+So a monitor covers a repository only when `MonitoredRepositoryScope` also agrees.
+The monitor's native id, once known, must be the repository's.
+
+The repository's provider must be the instance registered for the workspace's GitHub or GitLab connection.
+Its kind and server URL must match.
+When no URL is configured, the registered default URL for that kind applies.
+Only active SCM connections authorize this scope.
+A connection that ended authorizes none.
+
+Without an eligible GitHub or GitLab connection, the monitor covers no repository.
+So an erasure does not use this scope.
+`WorkspaceMirrorSources` finds the repositories by the provider of the connection and the native IDs of the monitors.
+The purge of a workspace uses all its SCM connections, also the ones that ended.
+
+Repository removal captures the repository IDs before it removes the monitor.
+It then checks whether another workspace still monitors each repository.
+Both steps compare the provider's repository ID and the provider, not the path.
+A project can move before its row records the new path.
+
+The org tier (`team`, `team_membership`, `organization_membership`) has its own guard.
+No repository cascade reaches it.
+Erasure occurs only when no other non-purged workspace binds to the same `Organization`. The `Organization` row itself is global: unlinked, never deleted.
+
+The same step deletes the teams without an organization that hold something of this one.
+That is a repository permission, a review request, or a parent team. The eraser reads them before the repositories go.
+It keeps such a team while another workspace with settings for it has not finished a team sync since the upgrade. `UnclaimedTeamRetentionJob` then decides.
+The erasure of the mirror always deletes the settings that this workspace has for a team without an organization.
+
+Derived rows go first, while the items they reference still exist.
+When a connection ends, Reviews erases the results and their feedback before the eraser runs.
+The eraser then publishes a synchronous `ScmMirrorErasedEvent` in its transaction.
+Work and the Mentor listen. Work erases `activity_event` and the item evidence. The Mentor revokes the running turns.
+
+Disconnect and purge call the same eraser for mirrored content.
+The connection purge contributor uses order `-300`.
+After the [disconnect](./lifecycles.mdx) commits, `ConnectionErasures` gives each owner of the data a separate transaction.
+The [lock order](./transactions.mdx#6-concurrent-writers) gives the order of these calls.
+For each tool that the server can connect, startup requires at least one owner of derived rows and exactly one owner of source rows.
+
+### A sync job continues after a restart
+
+A tool whose `IntegrationSyncRunner` names a `schedule()` gives the start of its jobs to `SyncRuns`. Today this is Outline.
+The jobs of the other tools start in their own schedulers and in `SyncStatusService`, and a stopped server ends them.
+
+A `PENDING` row of `sync_job` is a request. Every start only stores it: the schedule, **Sync now**, the first read of a connection, and a new or resumed source.
+`SyncRuns` then takes the oldest request that can run. It does so at once after a request, and each minute.
+Each claim writes a new value to `held_by`. Only the holder of this value stores pages, reports progress and ends the job.
+
+| What happens | What the job does |
+| --- | --- |
+| The server stops as planned | The runner stops between two pages, and the job goes back to `PENDING`. Another server continues the same row. |
+| The server disappears | After 3 minutes without a heartbeat, another server puts the job back to `PENDING`. This adds one to `lost`. |
+| The server disappears for the third time | The job ends as `FAILED` with the reason `The server stopped three times during this sync.` |
+| The workspace pauses | The job waits. It continues after the resume. |
+| An admin cancels it | A job that waits ends at once. The runner of a job that runs stops it. A canceled job never continues, also when its server disappears. |
+| The connection ends | The job ends as `CANCELLED` in the same transaction. |
+| An admin purges the workspace | A job that runs refuses the purge, and the admin tries again later. The purge deletes a job that waits. |
+
+A continued job skips each collection that it read completely since its first start.
+
+**The fence.** Each transaction that stores a page of such a job calls `SyncRunFence.check()` after it shares the connection.
+The check reads the row with `FOR KEY SHARE`, so the heartbeat, the progress and a cancel pass it.
+A server takes the job of another one with `FOR UPDATE SKIP LOCKED`. It leaves a job with an open page for the next minute.
+So a server that lost its job stores nothing more, and its page rolls back with `SyncRunLostException`.
+
+The hold is bound to the thread of the job. A runner that stores on other threads must hand it on.
+
+**Sources that wait.** A new or resumed source sets `again` on the job that runs, and the next job reads the sources that then wait.
+If no job runs, the job starts at once. Such a job has the trigger `SYSTEM` and reads only the sources that wait.
+If sources still wait after a job, `SyncRuns` asks for the next one after 5 minutes.
+
+A resumed collection has one exception. If an admin pauses and resumes a collection while a job reads it, that job can still mark it as read.
+Then a change in Outline during the pause waits for the next scheduled job.
+
+A source whose last read failed does not ask for a job. The source shows its error, and the job shows a warning.
+The next job reads it again, also a job that another waiting source asked for.
+
+After a job that failed, only the schedule or a person asks again.
+After an admin canceled a job, the sources that it did not read still wait, so the next job reads them after 5 minutes.
+
+All ages use the clock of the database. A server never takes a job that it runs itself.
+The gauge `integration_sync_oldest_waiting_seconds` leaves out a job that no server may take, such as one of a paused workspace.
+
+### Sync history after a disconnect
+
+For all four integration kinds, a disconnect keeps `sync_job`, `connection_activity` and `connection_audit`.
+A workspace purge deletes these rows (ADR 0094, rule 12).
+The sync-job pruner keeps the newest runs of each connection, its newest full request, and each job that waits or runs.
+The schedule counts from that request.
+After 365 days, the audit loses the actor and detail of each row.
+Both operations keep the global identity rows (`user`, `organization`, `identity_provider`) that workspaces share.
+
+### A disconnected GitHub installation waits for a person
+
+GitHub can still list an installation after an admin disconnected its connection.
+The state of the connection decides what the next server start or installation event does.
+An event binds only an installation that has no ended connection in the workspace. A disconnected connection waits for a person to connect again.
+`GitHubInstallations#awaitsPerson` applies this rule.
+The audit rows record what happened and do not decide it.
+
+While GitHub suspends the installation, it sends no event about a new account name or about other repositories.
+The next server start reads the account name from GitHub, if GitHub lists the installation as active and the allowed-organizations filter admits it.
+The next sync of the connection reads the repositories of the installation. Hephaestus does not store whether the installation reaches all or selected repositories.
+
+A disconnected installation no longer changes the workspace.
+A pause that an admin requested stays.
+The deletion of a workspace adds that pause before it ends the connections, so the workspace stays suspended until its deletion is complete.
+A report that GitHub removed a repository from a disconnected installation changes nothing.
+
+A new installation gets a new ID on GitHub, so the old connection does not name it.
+`github_installation` records the workspace of each installation, with the ID and kind of its GitHub account.
+When GitHub reports a new installation of an account, Hephaestus reads the account's latest record.
+If an admin ended that connection, the new installation waits as a pending request and creates no workspace.
+
+A workspace that GitHub's uninstall closed does not hold a new installation back.
+A new installation of a personal account joins the workspace of the account's latest record, and a closed one reopens.
+It first waits while someone connects GitHub, because the person can be connecting the account to another workspace.
+It does not join when the person left that workspace, or when the workspace also has the record of another account.
+It also does not join while an owner's deletion of that workspace runs, because the deletion would uninstall it.
+
+An installation that an instance admin declined creates no workspace either.
+The match never uses the login, because a login can change its owner.
+A connection that ended before the first server start with this record has none, if GitHub no longer lists its installation.
+
+GitHub reports the new installation as a webhook and as the return of the person to the callback, in any order.
+Both take the same lock on the installation ID, and so do a claim, an adoption, an uninstall and the server start.
+The callback connects the workspace, links the organization and closes the waiting record.
+Only the report that activates the connection starts the first sync.
+An uninstall deletes a record that waits.
+
+### An unknown installation waits while someone connects GitHub
+
+GitHub does not say which connect attempt an installation belongs to.
+If the webhook created a workspace at once, the person who returns to the callback would find the installation in use.
+So `GitHubInstallations#isSomeoneConnecting` holds back each installation without a workspace while an attempt is open.
+`OpenConnectAttempts` reads the attempts of the whole instance from `oauth_state_nonce`.
+An attempt is open from the issue of its state until `hephaestus.connections.oauth-state.ttl` and two more minutes ended.
+A consumed state counts too, because the callback reads GitHub before it stores the connection.
+
+If the callback does not arrive, `GitHubPendingInstallationJob` decides.
+It runs every five minutes and does nothing while an attempt is open.
+Under `ADMIN_ONLY` it decides only on a new installation of a personal account that joins an earlier workspace.
+It reads each `PENDING` installation that needs no person from GitHub and gives it to `GitHubInstallationBinding`, which decides again.
+A declined installation stays declined, and an installation of a disconnected workspace waits for its admin.
+An installation that is gone or suspended on GitHub changes nothing.
+
+GitHub can suspend or remove an installation after the callback read it and before the connection commits.
+Its event then finds no connected workspace.
+So Connections asks the tool to read the provider again after each activation (`ActivationCheck`).
+Only GitHub has such a check: `GitHubInstallationRecheck` reads the installation and reports it to Connections.
+The connection of a suspended installation then records the suspension, and the workspace of a removed one closes.
+
+### A redelivered or older payload changes nothing
+
+A provider can deliver a webhook again, even hours later.
+The inbox keeps each handled delivery identifier for its `handled-retention`.
+A later redelivery can arrive after that time.
+Two rules make it harmless.
+
+**The stored work only moves forward.**
+Each consumer compares the payload with the stored row.
+Pull and merge requests, issues, comments, milestones and GitHub review threads are read with a row lock.
+For these, the compare and the write are one step, also when a sync writes the same row.
+
+- A payload with an older `updated_at` than the stored row changes nothing.
+  This rule applies to pull and merge requests, issues, milestones, comments, reviews, review comments, notes, diff notes and Outline documents.
+- An undated snapshot cannot replace a dated row.
+- Equal webhook versions keep the stored core fields, labels and assignees.
+  An authoritative issue, milestone, pull request or merge request sync can refresh an equal version.
+  A milestone sync needs this, because issue counts change without a new `updated_at`.
+  Its request-start time must be later than `lastSyncAt`.
+  A GitLab merge request read must also start after its stored readiness read.
+  The SQL upsert rejects strictly older versions when two inserts race before either row exists.
+  A push can advance the head when its previous head matches the stored head.
+  A sync can add readiness facts and closing references for that version and head.
+  Outline reconciliation can refresh metadata at the same version, if the mirror has not changed since its read.
+  It keeps evicted bodies absent until a live read needs them.
+- A GitHub comment can store its pull request first, without branches and commits.
+  A review whose payload is not older then fills them, with the text and the state.
+  The row keeps its earlier `updated_at`.
+  A late event between the comment and the review can set an older head, text or state.
+  The next event or sync corrects them.
+  A sync that fills in counts at the stored version reports no new head for them.
+  The read by number of a pull request with unknown counts records no occasion at the stored version.
+  This is also true when it finds a closing reference or other text.
+  If the provider has a newer version, that read is processed as any other sync change.
+- GitHub sends an empty pull request description as null in a webhook and as an empty text in a sync. Both are stored as null.
+  A row that already holds the empty text keeps it, because its reviewed version was calculated from it.
+- An Outline archive of a document without a version reads current provider state before it changes the mirror.
+  A delete does the same if the delivery does not show the document as deleted, or has no version.
+- Any other Outline delete of a document clears the copy, unless the copy is newer.
+  The delete of a collection clears each of its documents, also a newer one, because Outline cannot restore a collection.
+  It first sets the state of the collection to `DELETED`, and no later write can store a document in it.
+- A GitHub thread resolve or unresolve applies only if its event date is not older than the stored one.
+  The thread stores that date also when the event finds the state it sets.
+  Events of the same second keep their arrival order.
+  GitLab orders a resolution by the start of the discussion read that saw it.
+- A Slack edit applies only if its `edited.ts` is later than the stored edit.
+- A Slack consent choice applies only if its `action_ts` is not older than the stored choice.
+  A change in the app is dated by the server.
+  An older opt-out does not erase data.
+- A Slack change without `edited.ts` is a new reply or an unfurl. It changes nothing.
+- A GitHub dismissal is final.
+  A second dismissal publishes nothing.
+- An issue, a merge request or a comment that the provider deleted stays deleted, in whatever order its events arrive.
+  Its ID goes into `deleted_item`, without its text or its author.
+  A GitHub delete event, the GitLab note reconciliation and an erasure on proof (`DeletedIssues`) write it.
+  Each webhook and sync asks `DeletedItems` before it stores one.
+  A late GitLab note of a deleted item creates no stub.
+  The question and the deletion take one advisory lock for the ID.
+  Thus, a sync that read the item before its deletion cannot store it after.
+  A delete event that arrives before the first event of its item also counts.
+  GitLab sends no delete event, so there the rule starts with the pass that finds the deletion.
+  A missing issue or merge request without that proof has no record.
+  The deletion sweep hides it, and the next complete list that names it shows it again.
+  A GitLab webhook shows it only for a change after the start of the sweep's list (`ListedItems.keepsHidden`).
+  Both times come from GitLab: `updated_at` in the webhook, and the `Date` header of the first page of the list.
+  If the two times are equal or the webhook has no time, the item stays hidden until the next list.
+  The record goes with its repository.
+
+**An event records its item event once.**
+An issue, pull request or merge request opens once.
+A comment or review can store the work first, without reporting the opening.
+
+A GitLab note leaves the date of an open merge request without a head commit empty.
+GitHub keeps the date of the comment payload to reject older reviews.
+An opening with a head commit can replace the whole open stub, even if the comment came later.
+A sync that finds this row does not infer an opening.
+
+The opening webhook reports the stored work if it is still open, even when the payload is older.
+In that case the creation date of the work limits how late a review can start.
+Under the item lock, the recorder checks for an opening by name, also when a sync recorded it first.
+If the recorder could keep neither a version nor a fence, a later report with a version can still start a review.
+
+Other lifecycle events have a source key.
+`ScmEventIdentity` derives it, and the webhook, a late delivery, a redelivery and the sync derive the same key for the same change:
+
+- A push is the move from one head commit to the next.
+  A force-push back to an earlier head is a new move.
+- A ready, draft or reopen is the change and the moment that the provider dates.
+- A close or a merge is the stored `closedAt` or `mergedAt`, which the webhook and the sync store alike.
+- A GitLab comment that starts a discussion on a diff line is one review.
+  An edit of the comment, a redelivery and each later sync report the same review.
+  Its activity entry keeps its time key, which is the stored `submittedAt`.
+
+The unique key on item, name and source key absorbs a second report of the same event, whatever version the work has by then.
+The unique key on item, name and version still absorbs a second event of the same name for the same work.
+The activity entry of a close or a merge has a time key instead, which is the stored `closedAt` or `mergedAt`.
+That key identifies the same moment on every path.
+A sync reports a close or a merge only when it stores one, so a sync that reads a closed issue again adds nothing.
+
+When an issue changes, a pull request or merge request that closes it can get a linked issue event.
+The server checks each workspace separately.
+It records the event only where the workspace monitors both repositories on their provider.
+
+A close, reopen, ready or draft event publishes when the stored state is the payload's state.
+It publishes also when its payload is older than the stored row.
+Thus, a first delivery that arrives after a later change still records its item event, for the current work.
+It records nothing if an earlier write reported the same event. A redelivery records nothing.
+
+A sync of GitHub or GitLab also reports what happened to a stored pull request since the last write.
+`PullRequestBefore` compares the stored row before and after the write.
+It finds a push, a ready, a draft, a close, a merge and a reopen, and gives each the source key of its webhook.
+Thus, a webhook that arrives after the sync records nothing new.
+A draft and a reopen are published, but no item event records them.
+
+- A fact that was unknown before the write is not a change.
+  A sync that only fills in a pull request that a comment stored first records nothing.
+- A GitHub webhook can store the change of a lost webhook before a sync runs.
+  The write of that webhook makes the same comparison and also reports the other changes.
+  Two writes do not compare, so the next sync finds no difference and the event stays lost.
+  One is a GitLab webhook that stores the close, merge or reopen of a lost webhook.
+  The other is a GitHub review that completes a pull request that a comment stored first.
+- A sync sees two pushes as one, and dates a ready by the last update.
+  The webhook of one of them then has another key.
+  `ScmEventIdentity.covers` compares it with the newest item event of that name, under the item lock.
+  A push adds nothing if the newest recorded push ends at the stored head.
+  A ready adds nothing if the newest recorded ready is not older.
+- An event that no webhook names is as old as the provider's date of it.
+  In a sync, a push and a ready have no date of their own.
+  Thus, they take the last update of the pull request.
+  An event older than the limit for late webhooks is recorded and starts no review.
+
+GitLab offers a merge for review after the read that follows the webhook.
+
+Provider dates have second precision.
+A push in the same second as the stored change is applied only if it continues from the stored head.
+An older push in that second never moves the head back.
+An item event recorded before the source key existed has no key.
+A redelivery of such an event can record a second item event if the work moved since.
+
+### Reviewer lists are dated snapshots
+
+A pull or merge request's review requests arrive whole from webhooks and sync.
+They include the people asked, GitLab's per-reviewer review state, and GitHub's teams. A payload's `updated_at` can rule out an older payload.
+It cannot order two payloads within the same second.
+GitHub asks each reviewer in a
+[`review_requested` event](https://docs.github.com/en/webhooks/webhook-events-and-payloads#pull_request)
+of its own, often within one second.
+An approval's GitLab webhook can carry `updated_at` from before the approval (below).
+
+Thus, each list records when Hephaestus received it.
+A list received earlier than the stored list changes nothing.
+A backlogged webhook or old sync page cannot remove, re-add, or restate a request. A list received at the same instant as the stored one applies, so a
+redelivery restates what it said.
+
+A writer reads the pull request with its row locked before it compares
+(`PullRequestRepository.findForUpdateByRepositoryIdAndNumber`).
+
+An incomplete list is not applied.
+`GetMergeRequestReviewers` completes GitLab's nested `reviewers` connection.
+If GitHub counts more entries, its single `reviewRequests(first: 100)` page remains unused.
+
+The two dates come from two clocks. A webhook's is the time PostgreSQL stored it, on the database server's
+clock, and an inbox replay keeps it. A sync page's is the time Hephaestus asked for it, on the
+application's clock. Comparing them assumes both hosts keep time by NTP, so their skew is far below
+the seconds between a reviewer change and the next read.
+
+One gap remains. A provider that delivers a
+webhook late, or retries a failed delivery, dates it by its arrival, not by when the provider sent
+it. A redelivery of a delivery that the inbox stored adds no event. The redelivery of a failed
+delivery is the first stored copy, so its arrival dates it. Such a late copy can restate an old list over a sync
+page read in between, until the next sync reads the list again.
+
+`GitHubWebhookRedelivery` asks GitHub to redeliver failed deliveries, after an outage up to 71 hours after the original.
+Thus, after a database stall, a late copy is a normal event, not a rare one.
+
+GitLab's webhooks state each reviewer's review from 18.6
+([`reviewers_hook_attrs`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/app/models/concerns/issuable.rb#L589-597)). Before, they name
+the reviewers only ([`issuable.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/lib/gitlab/data_builder/issuable.rb#L31)). A reviewer named without a state keeps the stored state.
+Thus, before GitLab 18.6, webhooks determine who is asked, and sync determines each review's state. A state Hephaestus does not know clears the
+stored one, so a newer GitLab's states cannot leave an old verdict standing. From 18.6 a re-request runs a merge request
+webhook of its own
+([`request_review_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/app/services/merge_requests/request_review_service.rb#L10-28)),
+and from 19.3 so does a submitted review
+([`update_reviewer_state_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v19.3.0-ee/app/services/merge_requests/update_reviewer_state_service.rb#L67-75)).
+
+On GitLab, each verdict change, submitted review, and re-request writes a system note on the merge request.
+These notes cover approval, approval withdrawal, requests for changes, and submitted reviews
+([`system_notes/merge_requests_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/app/services/system_notes/merge_requests_service.rb#L172-194)),
+and re-requesting a review
+([`request_review_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/app/services/merge_requests/request_review_service.rb#L18)).
+Starting a review writes none, which is harmless: a started review is still requested, as an
+unreviewed one is.
+
+Saving a note touches its merge request
+([`note.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/app/models/note.rb#L210), `after_save :touch_noteable`).
+Thus, the merge request's `updatedAt` advances.
+The incremental sync's `updatedAfter` watermark reads the new state even if it missed the webhook.
+
+The approval's webhook can carry the old `updated_at`.
+GitLab writes the approval note and runs approval webhooks in separate background jobs
+([`event_store.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/lib/gitlab/event_store.rb#L52-54)).
+Thus, GitLab can build the webhook before the note touches the merge request.
+
+On GitHub, a review request or removal advances the pull request's `updatedAt`.
+The recorded `pull_request.review_requested` and `review_request_removed` fixtures show this.
+Thus, incremental sync reads a missed event.
+
+### A GitLab merge request's review decision comes from its reviewers
+
+GitLab's `approved` says only that the approval rules are met
+([`approval_state.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/ee/app/models/approval_state.rb)), and a
+project that requires no approval meets them with nobody approving. So the sync
+(`GitLabMergeRequestReadiness#reviewDecision`) derives the decision from what people did:
+
+- `CHANGES_REQUESTED` while a request for changes stands.
+  On Premium, this includes `REQUESTED_CHANGES` merge status when the project blocks merge for a request.
+  On every tier, it includes any reviewer's `REQUESTED_CHANGES` review state.
+- `APPROVED` when someone approved and `approved` is true.
+- `REVIEW_REQUIRED` otherwise, including an approval that leaves required approvals missing.
+- None when the reviewer or approver list was not read whole: either could hide a decision.
+
+`GitLabMergeRequestReadiness` does not read `approvalsRequired`, because the Community Edition schema has no such field. A request for changes is
+attributed to a person only from the system note "requested changes" that names them
+(`GitLabReviewReconciler#recordSystemNote`). The `detailed_merge_status` embedded in a note webhook belongs to the merge
+request and is repeated on every note while anyone's request stands. A live note of that kind also dismisses its
+author's approval, because GitLab withdraws a reviewer's approval without a note or webhook of its own
+([`update_reviewer_state_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/app/services/merge_requests/update_reviewer_state_service.rb)).
+
+A webhook names one person's act, not the whole decision:
+
+- `approved`/`approval` and `unapproved`/`unapproval` differ only in whether the rules were met afterwards
+  ([`execute_approval_hooks_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/ee/app/services/ee/merge_requests/execute_approval_hooks_service.rb),
+  [`remove_approval_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/ee/app/services/ee/merge_requests/remove_approval_service.rb)).
+- An accepted webhook or live system note can change someone's review state (see the gate below).
+  It then leaves the stored decision unknown, together with approval-derived mergeability and merge status.
+  These stay unknown until the post-hook readiness read (below) or sync reads the merge request again. A read that fails leaves them unknown. A webhook
+  the gate rejects changes none of them. The note touches the merge request,
+  so the incremental sync does read it.
+- A redelivery changes no one's review, so it leaves a decision the sync has since read in place.
+- An approval act or GitLab reset applies only if its `updated_at` is not older than stored and its head matches.
+  Arrival time does not change this requirement.
+  A webhook for an older version or another head changes no stored review facts.
+  An equal version applies.
+  This can reject a legitimate approval webhook built before its note advanced `updated_at` (above).
+  After storage of the newer version, the post-event readiness read or next sync records that approval from the approver list.
+  Until a read succeeds, the decision remains as the newer event left it.
+  An act received before a stored approval read belongs to that read (the dated snapshot above).
+  Acts from two people received at the same instant both apply.
+- GitLab resetting approvals after a push sends `unapproved`/`unapproval` marked `system`, with `system_action`
+  `approvals_reset_on_push` (all of them) or `code_owner_approvals_reset_on_push` (Code Owners' only)
+  ([system-started events](https://docs.gitlab.com/user/project/integrations/webhook_events/#system-initiated-merge-request-events)).
+  Its user is the person who pushed.
+  It does not identify whose approvals disappeared.
+  Thus, it leaves the decision unknown and dismisses no one. The readiness read reconciles the approvals with GitLab's whole approver list.
+- A push leaves the decision, mergeability and merge status unknown for the new head. The recorded approvals stay, since
+  a project can keep them across a push. A GitLab approval's stored commit is its recorded association, not proof of
+  the originally approved commit.
+
+### Only a comment on a GitLab diff line names its commit
+
+A review has a version only if the commit that the person reviewed is known (`ScmVersion#pullRequestReview`).
+Without a version, the item event is recorded as withheld with `OCCASION_EVIDENCE_UNAVAILABLE`, and gives no feedback.
+
+- The webhook of a comment on a diff line has two positions.
+  GitLab moves `position` with the diff after a push
+  ([`update_diff_position_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/app/services/discussions/update_diff_position_service.rb)).
+  Only `original_position` stays, so the review takes its commit from there.
+- The review takes the commit only while the stored head is the `last_commit` of the webhook.
+  The stored base belongs to the stored head.
+  With the head of another moment, the two are no diff.
+- The sync reads the current position only. A review that a sync finds first has no version.
+- Only the event of the report that stores the review can have a version.
+  An edit, a redelivery or a sync can report the review again when the workspace has no event of it.
+  Then the comment can be old, and the new event is recorded as withheld.
+- An approval has no version, because GitLab does not name the approved commit (above).
+- A general comment is not a review.
+
+### A GitLab merge request's readiness is read after its webhook
+
+A merge request webhook carries no merge status, head pipeline, or approvals, which merge advice requires.
+After storage of an opened, updated, reopened, or approval webhook, `GitLabMergeRequestEventHandler` reads that merge request outside the webhook transaction.
+It uses `GetMergeRequestReadiness` and `GitLabMergeRequestReadinessReader`.
+`GitLabMergeRequestReadiness#applyReadiness` records the result in a second short transaction, with the row locked.
+
+The delivery must still have permission to write to the project as currently stored (`GitLabWebhookContextResolver#mayStillWrite`).
+On a connection route, the connection remains active and the handler admits the project again.
+It checks the same GitLab instance, group membership, and continued monitoring.
+A project removed from monitoring or moved out during the GitLab read takes nothing from it.
+Outside a connection route, the project must still pass the same workspace's scope filter.
+
+Mutable readiness requires GitLab to name the same project and merge request, both open or both merged.
+The head must match the stored head, and the version must not be older.
+The read never moves the head.
+Reviewers, decision, approvals, and approval-derived mergeability and merge status follow the dated snapshot, as for a sync page.
+The date is when the read was requested.
+A read or page begun before storage of a newer one changes none of these fields.
+
+While GitLab reports `checking` or `approvals_syncing`, mergeability and approvals remain unsettled and unknown.
+A failed read records nothing.
+The next webhook or sync reads again.
+A webhook never runs a workspace sync.
+
+A merge webhook stores its named merge commit, but often has no merger or merge time.
+The same post-hook read fills those fields where GitLab supplies them (`applyTerminalFacts`).
+The same identity and head fence applies, and it never replaces a recorded merger.
+These completed merge facts do not replace mutable content.
+They do not require GraphQL's second-precision version to equal the webhook's millisecond version.
+
+The same short transaction offers the merge event only after the read, even if the read failed.
+A merge missed by the webhook but found by sync becomes a sync-discovered event.
+A later webhook delivery can still claim it.
+
+For a merged merge request, the native approvals route can supply each standing row's creation time as `approved_at`
+([GitLab approvals API](https://docs.gitlab.com/api/merge_request_approvals/)). It does not identify the originally
+approved commit or provide an atomic approval history. A whole accepted approval snapshot matches the native row set
+before recording those dates. A failed optional date read preserves an already-standing date, while an accepted absent
+or conflicting date leaves it unknown. Renewal clears a withdrawn row's date.
+
+When GraphQL's version is older, only dates of existing standing approvals can be reconciled.
+The native response must name the same merged request and exact stored version, with matching non-null title and description.
+Its actor set must match both GraphQL's whole current-head approvers and the canonical standing rows.
+Otherwise, the read cannot change those dates.
+
+An accepted date-only read advances the existing approval-read clock, even when the date stays unchanged.
+It changes no membership, readiness, or commit, and emits no approval act.
+This also orders overlapping date-only reads.
+
+GitLab answers an unresolved field with `null` and an error at that path.
+Every GitLab merge request read checks errors at, above, or below the exact field through Spring.
+This applies to this read, sync, and historical backfill.
+It uses `ClientResponseField#getErrors`, with `nodes[i]` on a page.
+Thus, a failed field is unknown, never a value:
+
+- A failed `approved` is not a refusal.
+- A failed approver list is not an empty list.
+- A failed `headPipeline`, status, or SHA records no check state.
+
+Only `headPipeline: null` without an error means GitLab reports no pipeline.
+Without a captured `updatedAt`, a page changes nothing stored about the merge request.
+Without a captured `diffHeadSha`, it records no head-specific decision, mergeability, approvals, or missing pipeline.
+The stored head remains, but it is not the head the page read.
+A pipeline that the page names with its SHA is still recorded for that SHA.
+
+### Head checks are dated observations
+
+`CheckState` distinguishes `NO_PIPELINE` and `SKIPPED` from `NONE`.
+`NO_PIPELINE` means GitLab reports no pipeline for the head, not whether CI is configured.
+`SKIPPED` means a skipped pipeline.
+`NONE` means GitHub's empty rollup or either of the other states on earlier stored GitLab records.
+
+A GitLab check observation records its request or send time at the provider (`head_check_observed_at`).
+Sync and readiness reads use their request time.
+Pipeline webhooks use the time PostgreSQL stored them in the inbox.
+An observation older than the stored observation changes nothing, regardless of either observation's commit.
+Thus, an earlier read or delayed webhook cannot restore a state GitLab has since replaced.
+
+A later observation replaces the state outright, including a pipeline that passes on retry.
+A record of unknown age accepts any dated observation.
+GitHub's check paths remain undated and unchanged.
+
+### Check runs of the head
+
+A pull request also stores the single runs behind its check state (`head_check_runs`), with the commit that they are about.
+
+- **GitHub.** A check suite of the head completes, whatever it concluded, or a commit status of the head ends.
+  Then the server reads the check runs, commit statuses and check suites of that commit (`GetCommitCheckRuns`).
+  It reads one page of 100 runs and asks only for what the Checks and Commit statuses permissions grant.
+  The list is complete only when nothing GitHub knows of is still to come.
+  It fits one page, and the rollup is neither pending nor expected.
+  Every listed run has ended, and every check suite with runs has completed.
+  A failed rollup is no such sign, because GitHub reports a failure while other runs still go.
+  A suite without runs is left aside, because an app that never posts a run leaves it queued.
+  A CI that has posted nothing yet cannot be seen, so a later workflow or status can still add runs.
+  An incomplete list never records that the checks finished.
+  A suite can wait for a maintainer to approve its workflows, as for a pull request from a fork.
+  Such a suite makes the list incomplete with the limitation `AWAITING_APPROVAL`.
+  GitHub completes such a suite as `action_required` with no runs, and its rollup can still read success.
+  Its check state is pending, not failed.
+  The suite and runs of Hephaestus's own GitHub App (`hephaestus.integration.github.app.id`) are left out of the list.
+  The server also ignores a check suite event of its own app, so that suite never sets the check state.
+- **GitLab.** Not captured yet.
+  A trigger job reports success when it creates its child pipeline, not when that pipeline ends.
+  Each pipeline webhook of a commit lists only its own pipeline.
+  Thus, no webhook shows which runs of the commit finished.
+
+Scheduled sync reads the runs again for each open pull request whose stored list of its head has not finished.
+It does so only for a list whose runs last changed in the last 24 hours.
+A failed read records nothing, and the stored runs stay.
+A read that is older than the stored read of the same commit changes nothing.
+A read that shows the same runs keeps the stored read and its time.
+The server stores at most 200 runs, cuts names to 200 characters and keeps links without user information or a query.
+
+When the stored runs change and every run of the head has ended, the server records the item event `scm.pull_request.checks_completed`.
+The event pins the same item version as the push, because the runs are not part of the version.
+
+The event's source key names the settled runs: the item, the head and a digest of the runs.
+The digest covers each run's name, group, state and end time.
+A repeated read of the same runs records no second event.
+A read that shows them in another order, or that lags and shows earlier runs again, records none either.
+
+A re-run on the same head ends at another time, so it records a new event at the same version.
+This is also true when the results match an earlier settling, as for a build that fails, passes and fails again.
+The practices that select **Checks finished** then review it again.
+Its readiness edge also selects each practice that waits for the checks of the item ([readiness reasons](practice-review-glossary#readiness-reasons)).
+Every other item event keeps one event of a name per version.
+
+Each read that records no completion logs why: the list is incomplete, a run has not finished, or the head has no rollup.
+Between scheduled syncs, the server reads again only when another suite or status of the head ends.
+Thus, a read that lags the last webhook records a completion at the latest with the next scheduled sync.
+Checks that never finish, and a head without checks, record none.
+A practice that must review every push also selects **Opened**, **Ready** or **Synchronized**.
+
+## Documented asymmetries and residuals
+
+- **Slack infers a deletion only from a complete read of a stored range.** `SlackHistoryReconciler` reads the
+  stored rows first. Then it reads every page of their range and tombstones a row that the read did not return.
+  It compares a thread reply only with a complete `conversations.replies` read of its thread.
+  An error, an exhausted budget, a consent change or a page with more but no cursor removes nothing.
+  Messages below the watermark are read only to compare, and that pass never ingests.
+  Thus it never stores a paused gap or an opted-out author again.
+  That pass keeps a cursor for each channel and compares only the last 89 days.
+  Outline infers deletion from absence too, inline after the clean enumeration of each collection.
+  It keeps a document that another collection already listed in the same pass: that document moved.
+  It follows the same reconciliation-only rule as SCM sweeps.
+- **Cross-owner GitHub transfer heals only on reconcile.** The event derives the *new* owner's
+  subject and so reaches no filter of the old workspace. The next reconcile resolves the monitor by
+  `native_id`. GitLab has the identical residual across root groups.
+- **A reused repository name.** After a GitHub rename, a new repository can take the old name.
+  GitHub webhooks select the repository row by `repository.id`, so they file events correctly.
+  An earlier version selected it by name and could file an issue or a pull request under the wrong row.
+  The next event or sync of that work moves the row to the repository that GitHub reports (`GitHubMisfiledWork`).
+  A review or comment webhook also does this before it creates a stub for missing work.
+  The work is skipped instead, and the rest of the sync continues, in two cases:
+  - `reason=itemRegistered`: a workspace already registered an item for the work.
+    An item's parent never changes (`guard_item_identity`), so a moved row would leave its item under the wrong repository.
+  - `reason=idHeldByAnotherRepository`: the reported repository already has a row of the same type for the number.
+    An example is a stub that a comment created.
+  `github.misfiled.work{type,outcome,reason}` counts moves and skips.
+  A review or comment on skipped work is dropped.
+  A stub for it would collide with the held id.
+  Each warning names the `rowId` in `issue`, its `holdingRepositoryId` and the reported `repositoryId`.
+  No automatic repair exists for a skipped row. Its work stays under the holding repository until a maintainer moves the row and its items.
+  GitLab webhooks still select a project by its path, so a reused GitLab path has the same hazard.
+- **A confidential GitLab issue.** The webhook and the daily sync hide the stored copy when GitLab reports a confidential issue.
+  They tombstone only the row with the same native ID and set `issue.hidden_as_confidential`.
+  Only a newer public version clears the flag.
+  A list of issue numbers cannot clear it.
+- **A reused GitLab number.** GitLab can give the number of a deleted issue or merge request to a new item.
+  An admin can create an issue with an explicit number.
+  The provider, type and native ID identify one row for its lifetime.
+  Only one row per project, type and number has `retired = false`.
+  A deletion sweep sets `deleted_at` but leaves that row current.
+  A sync or a complete listing that sees the same item again clears the mark on that row.
+  If a sync sees a different public item, it locks and retires the deleted row.
+  It inserts the new row in the same transaction.
+  The two items have independent versions. The old row keeps its native ID, feedback, events and references.
+  An earlier owner of the number cannot take it back, even after the replacement is deleted.
+  A webhook cannot transfer a number. Neither can a sync if the current row is live or hidden as confidential.
+  `GitLabItemIdentity` logs each refusal and counts it in `scm.item.identity.refusals{provider,path}`.
+  Both `upsertCore` statements select the current row and check the GitLab native ID before an update.
+  A note webhook must name the admitted project and the same parent in the note and the embedded work.
+  For a merge request, the target project owns the number.
+  The handler locks the row for that project, type and number.
+  It skips the note if the provider or native ID differs or the row is marked as deleted.
+  This check also applies to diff notes, internal notes, review decisions and review commands.
+  Only a public comment can create a stub before the parent webhook arrives.
+  A review command requires the stored comment and the workspace item for that merge request.
+  If a stored note has no parent, the handler logs `missingParent`.
+  If it belongs to a different parent, the handler logs `belongsToAnotherParent`.
+  In both cases the note stays unchanged.
+  During sync, each page of issue notes, merge request discussions and merge request commits must name the same parent.
+  The same check applies when a webhook reads thread resolutions and when a review reads discussion evidence.
+  A pipeline webhook that names a merge request must match its native ID as well as its number and head.
+  After a webhook reads GitLab, the handler locks the row again and checks the identity before it applies the results.
+  GitHub writes do not use the guard.
+  GitHub does not reuse a number, and it moves an issue row to a pull request under another native ID.
+  These limits remain:
+  - The deletion sweep compares numbers. If it never sees the number absent, the old row stays live.
+    Its notes stay too, and the reconciliation counts the row as unverified.
+  - A delayed note for the original item still matches if the sweep missed its deletion.
+    A refusal does not record that GitLab gave the number to another item.
+    After a purge, a delayed note can create a stub for the original item.
+  - The REST request for the issues a merge request closes uses the merge request number.
+    It returns issue numbers. A check of the stored merge request after the read cannot prove which item GitLab read.
+  - Extra pages of labels and assignees use the issue or merge request number.
+    Extra pages of reviewers and approvers also use the merge request number.
+    None of these pages includes the parent's native ID.
+  - The dependency and sub-issue syncs match numbers to rows from a project snapshot.
+    A link that names only a number cannot identify a previous owner of that number.
+  - Before sending feedback, the line note writer checks the live merge request ID.
+    When it reads discussions to find existing copies, it does not check the ID again on each page.
+- **A GitLab history pass owes the items that it could not store.** GitHub backfill retries a failed page
+  after a cooldown and does not go past it. GitLab backfill goes past an issue or merge request that it could not store.
+  The saved cursor stays at the page of the first such item.
+  The repository sync error says that items are owed.
+  The pass continues from an in-memory continuation. A restart loses only that continuation.
+  When the pass reads the final page while it owes an item, history does not complete.
+  After the error cooldown, the pass reads again from the saved cursor.
+  An item that always fails keeps history incomplete and its sync error visible.
+  A batch reads at most `BACKFILL_MAX_PAGES_PER_BATCH` pages, so empty pages with new cursors cannot hold a batch.
+- **No replay across a filter rebuild.** Repository-scoped events published between a rename and the
+  consumer-filter rebuild were never pending for the durable consumer.
+  They are not redelivered. The
+  next reconcile's full pass backfills them.
+- **A first Slack channel activation reads history.** `ingest_after` starts one retention window before the confirmed announcement.
+  `history_gap_ts` covers the whole range until one run completes that first read.
+  After that, a window that one run's request budget cannot read sets it.
+  A thread that started at or before it is captured as truncated.
+  A review thus never reads it as a whole conversation.
+  The first read keeps only the authors who are in the channel now (`conversations.members`).
+  What it leaves out for that reason counts as a gap too.
+  It also closes the first read at its floor.
+  A thread that began before the floor is thus never a whole conversation.
+- **A resume never reads the pause.** Resume of a PAUSED channel stamps the watermark to the resume instant.
+  It also records a history gap up to that instant.
+  A later activation reads one retention window again, with the messages of an earlier pause.
+  That follows a removal and a new add, or a disconnect and a reconnect.
+- **Reconnect is a fresh start, not a restore.** Because disconnect erases, reconnecting re-fetches
+  from the vendor and cannot recover what the vendor no longer has.
+
+## Where the code lives
+
+| Concern | Class |
+| --- | --- |
+| Job types and what each implies | `work.sync.SyncJobType` |
+| Start and continuation of jobs | `work.sync.SyncRuns`, `SyncRunRepository`, `SyncRunFence` |
+| Per-integration job bodies | `…{github,gitlab,slack,outline}…IntegrationSyncRunner` |
+| Deletion sweeps | `GitHubDeletionSweepService`, `GitLabDeletionSweepService`, `OutlineDeletionSweep#tombstoneVanished` |
+| SCM erasure | `work.scm.workspace.ScmWorkspaceContentEraser`, `work.scm.workspace.adapter.ScmWorkspacePurgeAdapter` |
+| Erasure at the end of a connection | `ConnectionErasures`, `ConnectionResultErasure`, `OutlineAnswerErasure` |
+| Slack / Outline erasure | `SlackDataEraser`, `OutlineConnectionDataErasure`, `OutlinePurgeContributor` |
+| Monitor identity healing | `BackfillStateProvider#reconcileSyncTargetIdentity` / `#reconcileSyncTargetsForRepository` |
+| Subject grammar | The `*SubjectKeyDeriver` of each provider, `connections.inbox.ProviderEvent` |

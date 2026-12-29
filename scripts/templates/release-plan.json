@@ -1,0 +1,22 @@
+{
+	"candidate": "",
+	"lockDigest": "",
+	"signer": "",
+	"checks": {
+		"freeze": "",
+		"deterministic-ci": "",
+		"packaged-isolation": "",
+		"release-evaluation": "",
+		"restore-and-recovery": "",
+		"upgrade": "",
+		"red-team": "",
+		"first-week": "",
+		"account-first-journey": "",
+		"accounts": "",
+		"reviews-workflow": "",
+		"production-watch": "",
+		"timing-and-capacity": "",
+		"operator-confirmations": "",
+		"release-history": ""
+	}
+}

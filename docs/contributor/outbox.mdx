@@ -1,0 +1,770 @@
+---
+title: The outbox
+description: How the server delivers durable outside effects, and how to add a kind of effect.
+page_type: reference
+---
+
+## Effect boundary
+
+Every durable outside effect goes through the outbox, with its idempotency key and retry state.
+This includes a post, a DM, a consent announcement, an email and an SCM write.
+Only synchronous replies to the acting user's own interaction stay direct.
+These include Slack ephemeral replies and App Home views published in response to `app_home_opened`.
+Slash-command acknowledgements must meet Slack's three-second limit.
+
+`SlackInteractiveReplyAdapter` owns the direct Slack write calls for these replies.
+The Slack DM membership refusal uses this path. The reply receipt commits before the ephemeral reply, so a replay cannot send it again.
+When a membership lookup uses its retry budget, the server keeps the question available for replay from the provider event inbox.
+If the server stops in between, the reply may be lost.
+The outbox action adapters own durable Slack writes, and only `ActionExecutor` can execute an action adapter.
+The architecture tests enforce this boundary.
+
+A durable effect is one action in the `agent_action` table.
+Email uses `EMAIL`.
+Product-feedback issues use `FILE_ISSUE`: one action for each GitHub issue of a report ([Issues of a report](#issues-of-a-report)).
+Feedback on the reviewed work uses `WORK_COMMENT`.
+The column `operation` says what such an action does: `POST`, `EDIT`, `READBACK` or `RETRACT`.
+Each other kind has no operation.
+
+A review command that produces no feedback uses `REVIEW_COMMAND_REPLY`.
+Each action identifies the workspace, provider and native comment.
+Before the write, the adapter reads the comments on the pull request or the notes on the merge request.
+It looks for the command and a reply that the connected account wrote with the same delivery key.
+If it finds a reply, the provider's comment ID becomes the receipt.
+An incomplete read prevents the write. A complete read without the command cancels the reply.
+If an earlier attempt may have written, the adapter reads again and does not write a second time.
+Somebody can have deleted the reply, so a complete read without it does not prove that nothing was posted.
+If no read finds the reply, the action ends `UNCERTAIN` at its last attempt.
+The exception is a [restore check](#the-restore-barrier) that ends `ABSENT`: if the action has no write marker then, the reply is posted.
+GitLab replies stay in the original discussion.
+
+Slack answers use `SLACK_POST`.
+Refusal and account-link notices use `SLACK_NOTICE`.
+Channel joins use `SLACK_JOIN`, and consent announcements use `SLACK_CONSENT`.
+If the author of a question deletes it, the action of its answer takes the answer back.
+It starts a new revision that wants the answer gone, if Slack posted the answer less than 24 hours before the delete.
+If the outbox no longer has the action, it adds one that wants the answer gone.
+If nobody knows whether the answer arrived, the end of its post counts as its time.
+The adapter then reads the direct message and deletes the answer that it finds.
+Only a complete history proves that the answer is not there.
+
+A person's erasure takes Hephaestus's own Slack replies back on the same action.
+Its removal names no account, so it stays when the account goes.
+It has an `expiresAt`, and no delete starts after it.
+A removal of the author that waits gives way to the one of the erasure. An attempt that runs ends first.
+The next pass of the erasure reads the ended action and stores the outcome on its request.
+
+One executor carries out the actions on every server replica.
+[ADR 0079](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0079-one-agent-system.md) records why there is one outbox.
+The code is in `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/action/`.
+
+## Enqueue an effect
+
+Call `AgentActions.enqueue` with an `ActionRequest`.
+Call it in the transaction that makes the change, if there is one.
+Then the action exists exactly when the change commits.
+
+| Field | Rule |
+| --- | --- |
+| `kind` | The `ActionKind`. Each kind has exactly one adapter. |
+| `workspaceId` | The workspace of the effect. It is null only for an instance-level kind, such as an email to an account. |
+| `laneKey` | Actions with the same key never run at the same time, and run in id order. Use one key for every write to one target, and enqueue them under the target's lock when their order matters. |
+| `idempotencyKey` | The natural key of the effect. A second enqueue with the same key returns the first action and changes nothing. |
+| `wanted` | What the action wants at the provider: `PRESENT`, its effect is there, or `GONE`, for a removal. The kind gives it. `ActionRequest.removing()` sets `GONE` for a removal of a kind that also posts. A request never has the third value, `NOT_SENT` ([Withdraw an effect](#withdraw-an-effect)). |
+| `payload` | What the adapter needs, as JSON. Keep it to identifiers where the adapter can read the rest. |
+| `subjectAccountId` | The account that the effect addresses. The erasure of that account deletes the action. A claim of an unclaimed account moves it to the claiming account. |
+| `nativeRecipient` | The verified `PersonIdentity` that the effect addresses. Set it for a provider recipient who can have no Hephaestus account. Erasure matches its exact provider, team and subject, including after the payload is cleared. |
+| `maxAttempts` | The attempts before the action ends `FAILED` with `ATTEMPTS_EXHAUSTED`. |
+| `expiresAt` | When an action is no longer worth carrying out, if it has not started or if a lost lease wrote nothing. A removal keeps it after it starts, and then it ends `UNCERTAIN`. |
+
+### Send an effect again
+
+One key has one row for as long as the row exists.
+If an effect can be wanted again after its action ended, call `ActionRevisions.enqueueAgain` and name the ends after which it is wanted again.
+The ended action then starts a new revision: `wanted_revision` rises by one, and the row gets the payload, the lane, the expiry and the attempts of the new request.
+It gets the same restore check as a new action.
+It keeps its id, its epoch and what was seen at the provider, so a late result of an earlier revision changes nothing.
+Because a lane runs in id order, it can go before an action that waits in its lane.
+
+A live action, or one that ended in another way, stays as it is.
+`guard_agent_action` refuses a new revision of feedback on the work, whose copies have their own records, and of an email whose arrival is unknown.
+Three callers use it: the notice before the first answer in a Slack direct message, a Slack notice whose message was edited, and the removal of the answer to a deleted Slack question.
+
+### Withdraw an effect
+
+If an effect is no longer wanted, call `AgentActions.withdraw` with its lane in the transaction that makes the change.
+If more than one owner uses the lane, call `withdrawWithKeyPrefix`.
+
+| The action | What happens | The answer |
+| --- | --- | --- |
+| waits | It ends `CANCELLED` with `WITHDRAWN`. Its adapter is not told. | `NOT_SENT` |
+| runs, without a write marker | `wanted` changes to `NOT_SENT`. Its attempt starts no write, and no other attempt takes it. It ends `CANCELLED` with `WITHDRAWN`, and its adapter is told. | `WILL_STOP` |
+| has a write marker or an open restore check | It stays as it is. | `MAY_HAVE_BEEN_SENT` |
+
+Withdrawal stops a reserved second Slack post before it writes.
+The first post can still be in Slack. The action ends `UNCERTAIN` with `WRITE_UNCONFIRMED`, and withdrawal returns `MAY_HAVE_BEEN_SENT`.
+
+The answer covers each action of the lane or prefix that the database has, also the ended ones.
+It is also `MAY_HAVE_BEEN_SENT` in these cases:
+
+- An action, or an earlier revision of it, may have written.
+- The restore barrier marked an action. Its check can find a part of the effect, and it does not look for an effect that it repeats.
+
+The answer does not count these sends:
+
+- A send whose action was deleted, for example by retention or by an erasure.
+- A send after the recovery point of a restored backup, if the restore barrier did not mark its action.
+- A send of an earlier revision that only the mark of the restore barrier shows. A new revision does not keep that mark.
+- For `withdraw`: a send of an earlier revision in this lane, if a new revision moved the action to another lane.
+
+If the answer is `MAY_HAVE_BEEN_SENT`, send a removal to take back what may be there.
+
+While a withdrawn action still runs, its key takes no request: `enqueue` throws, and `enqueueAgain` returns empty.
+
+Do not call a provider for an effect yourself.
+`OutboundEgressArchitectureTest` refuses a call to `ActionAdapter.execute` from any class except `ActionExecutor`.
+
+## The lifecycle
+
+`ActionState` holds the transitions.
+The trigger `guard_agent_action` refuses every transition that `ActionState` does not allow.
+`ActionStoreIntegrationTest` checks every pair of states against the trigger.
+
+| From | To | When |
+| --- | --- | --- |
+| `ADMITTED` | `EXECUTING` | A claim takes the action. The epoch and the attempt rise by one. |
+| `ADMITTED` | `CANCELLED` | The action expired before it started, or its owner withdrew it. |
+| `EXECUTING` | `EXECUTING` | A claim takes the action again after its lease expired, before the action expires or to read back a write that may have started. The epoch and the attempt rise by one. |
+| `EXECUTING` | `ADMITTED` | The action waits for its next attempt or for its restore check, and has no write marker. A Slack answer can reserve its second post in this step. |
+| `EXECUTING` | `DONE`, `UNCERTAIN`, `FAILED`, `CANCELLED` | The attempt ended the action, or the reaper ended it. An action that expired after it lost its lease, before any write, ends `CANCELLED` with `EXPIRED`. Withdrawal ends the action as `CANCELLED` with `WITHDRAWN`, except for a reserved second Slack post. That ends as `UNCERTAIN` with `WRITE_UNCONFIRMED`. A restore check that found the effect ends it `DONE` after its lease expired. |
+| `ADMITTED` | `DONE` | A restore check found the effect ([The restore barrier](#the-restore-barrier)). The trigger allows it only for a check. |
+| `ADMITTED` | `UNCERTAIN` | The restore barrier suppressed it, or its check was unprovable. Both use `RESTORE_UNPROVEN`. A withdrawal of a reserved second Slack post uses `WRITE_UNCONFIRMED`. |
+
+The table is for one revision. Only a new revision takes an ended action back to `ADMITTED` ([Send an effect again](#send-an-effect-again)).
+
+An ended action keeps no payload.
+An uncertain write on the work can record its resolution once. Its original outcome stays in the row.
+Each path that deletes feedback and keeps its actions records `ERASED` in the same transaction, because no later check can prove the write.
+Every ended action has a `stop_reason`.
+
+### What was seen at the provider
+
+`seen` says what Hephaestus last knew of the effect at the provider. It stays when a new revision starts.
+
+| `seen` | Meaning |
+| --- | --- |
+| `NOTHING` | No write of this action can have reached the provider. |
+| `PRESENT`, `GONE` | The provider confirmed what the action wants. Every action that ends `DONE` has the value of `wanted`. |
+| `UNKNOWN` | A write may have reached the provider. A live action with its fence set and an `UNCERTAIN` action always have it. |
+
+`MessageRule.begin` reads it before each attempt:
+
+- With the fence set, the attempt reads back first, as its kind permits.
+- Without the fence and with `NOTHING`, the attempt writes.
+- Without the fence and with another value, the provider may already hold an effect. `ActionAttempt.lookFirst()` is then true. A removal does not use it. The adapter of a post looks for the earlier effect one time and writes in the same attempt unless it finds it. A look that fails, or that the provider limits, does not hold the write back.
+
+A Slack answer that reserved a second post already had a complete read. It skips the extra look.
+
+The adapter of a conversation's effects reads before every write, so it needs no `lookFirst()`.
+If that read is incomplete or finds more than one post, the effect ends unconfirmed.
+If Slack limits the read or does not answer it, the effect waits for its next attempt while its deadline permits.
+
+### A workspace that is not active
+
+Each adapter answers `whileInactive` for its action. The executor asks before the attempt, again in the write fence, and after an attempt that reached nobody.
+
+| Answer | Actions | What happens |
+| --- | --- | --- |
+| `WITHHELD` | A Slack post or notice, feedback on the work and its edit, and the reply to a review command | With a write marker, the adapter decides whether it can read back the result. Without a marker, a Slack answer with an unconfirmed first post ends `UNCERTAIN` with `WRITE_UNCONFIRMED`, including when the second post is reserved. Other due actions end `CANCELLED` with `WORKSPACE_INACTIVE`. A later resume does not send them. |
+| `WAITS` | A channel join, a consent announcement, the removal of feedback from the work, and the resolution of a thread | The action waits for the resume and spends no attempt. If its write may have started, it keeps its fence, and it reads back after the resume. This also holds when a readback found the write. |
+| `ADAPTER_DECIDES` | A deletion for an erasure or for a deleted question, an effect of a conversation, an email, and a private report | The action runs. |
+
+A deletion for an erasure or for a deleted question, the confirmation of a consent withdrawal, and a restore check still reach Slack.
+The readback of a started write on the work still reaches GitHub and GitLab (`ConnectionPurpose.STARTED_WRITE`).
+Slack has no such purpose, so a started Slack post or notice of a suspended workspace is not read back and ends `UNCERTAIN`.
+An erasure or a purge that stops for such a write queues the readback itself, one time (`UnresolvedCopyChecks`).
+A purge refuses such a write before it ends a connection (`UnresolvedCopyPurgeGuard`), because the readback needs it.
+
+A purge deletes the actions after the rows that they serve.
+Until then, this stops an attempt that would start a write:
+
+| Actions | What stops the write |
+| --- | --- |
+| Feedback on the work, a thread, a channel, an effect of a conversation, a reply to a question | The row that the action serves is gone, or the purge holds it and the attempt waits |
+| A Slack notice, the reply to a review command | The workspace is closed before its purge starts (`WITHHELD`) |
+| An email | Nothing. It names its own recipients, and an email that was sent a moment earlier is the same |
+| The deletion of a reply in Slack | Nothing. It only takes back what Hephaestus posted |
+| A private report | It belongs to the instance and not to a workspace |
+
+### A tool that its provider suspends
+
+The workspace stays active while GitHub suspends the app, so `whileInactive` is not the question.
+At the same points, the executor asks the adapter `toolPaused`, after it asked the workspace.
+An action on the work of a suspended tool waits 5 minutes for the next question and spends no attempt.
+Only the head of a lane is claimed. Thus each such wait moves the start deadline of the head and of the other admitted actions of its lane.
+The new deadline is at least 5 minutes after the next attempt, so the wait alone does not withhold them as `DEADLINE_PASSED`.
+An action that has already expired stays expired.
+The wait holds the head and the row that the head serves. It locks the other actions of the lane without the rows that they serve.
+It skips each action that another transaction holds, so it waits for none of them and cannot close a lock cycle.
+The deadline moves only when a server claims the head. If no server runs, or if an unresolved write holds the lane, the deadline can pass.
+When the suspension ends, the actions run in the order of the lane. If the write of an action may have started before, the action reads back first.
+If an admin suspends the workspace in the meantime, the table above applies.
+
+## The lease and the fence
+
+The executor claims due lane heads with `FOR UPDATE SKIP LOCKED`.
+A lane head is an action with no executing action in its lane.
+An admitted action also waits for an earlier action of its lane that has not started.
+On a work target, a later post or edit also waits when an earlier write is uncertain.
+The readback that can settle that write can run ahead of pending posts and edits.
+Corrections and repair readbacks use the feedback lane `feedback:<feedback id>`.
+A reclaim does not wait, so a lane whose holder crashed does not stall.
+This holds for a kind that the replica knows (see [Rows from a newer build](#rows-from-a-newer-build)).
+The unique index `ux_agent_action_lane_executing` allows one executing action per lane, also when two replicas claim at the same moment.
+
+Every time is the database clock, so replicas with different clocks agree on a lease.
+There is no leader.
+
+Each replica runs up to `ActionExecutor.SLOTS` attempts at once, one per slot.
+Every second it claims only as many due actions as it has free slots, so a slow attempt never holds back the others.
+An attempt frees its slot when it ends or when its lease runs out, whichever comes first.
+An attempt that outlives its lease keeps its thread and logs `action.attempt.outlived`.
+A graceful shutdown waits for the attempts in flight for at most one shutdown phase (`SHUTDOWN_TIMEOUT`, 20 seconds by default).
+The lease recovers an attempt that the shutdown cuts.
+
+Every write after a claim names the claim's epoch.
+A write that names an older epoch changes nothing.
+
+Just before the provider call, the adapter calls `ActionAttempt.fence().beginWrite()`.
+It sets `write_started_at` in its own short transaction.
+It locks the action last, after the checks below.
+It refuses when another claim took the action, when an erasure deleted it, or when less than 60 seconds of the lease are left.
+Then the transaction rolls back, so an attempt that lost its action stores nothing in the domain either.
+The provider call must end within those 60 seconds.
+If the lease check refuses, the adapter must not call the provider and returns `Abandoned`.
+
+The same transaction first asks the adapter whether the source still permits the write (`ActionAdapter.sourceIsCurrent`).
+There is no default answer, so an adapter without a decision does not compile.
+An adapter that needs no check returns true and gives the reason in its comment.
+The attempt reads the provider before this point, so a check at its start does not replace this one.
+The check locks the row that can withdraw the write, where the table names one, until the start commits.
+The end of an action does the same: `ActionAdapter.holdOwner` locks the row that the action serves, then the outbox locks the action, then `ended` changes the row.
+So a change of the domain that holds its row can cancel, repeat or delete an action, and no attempt waits for that row while it holds the action ([Lock in one order](./transactions.mdx#lock-in-one-order)).
+
+| Kind | The write starts only while |
+|---|---|
+| `FILE_ISSUE` that files a report | the report still waits for this hand-over, and its reporter still allows the public issue and the mention that it carries (locks the report) |
+| `FILE_ISSUE` that publishes a report | its reporter still allows a public issue (locks the report; the proof of the create; a refusal gets a comment) |
+| `REVIEW_COMMAND_REPLY` | the Mentor still wants the reply (`MessageOwner`): the workspace monitors the work. The connection that the reply was queued under is active (locks the connection) |
+| `EMAIL` | the notice still sends to the address of the composed email (the proof of the write, no lock) |
+| `SLACK_JOIN`, `SLACK_CONSENT` | the channel setup or its activation is still the current one (locks the channel) |
+| `SLACK_POST`, `SLACK_NOTICE` | Silent Mode is off; for a reply to a question, also its question is present and unredacted |
+| `WORK_COMMENT`, `MENTOR_EFFECT` | its own proof holds, which the adapter passes to `beginWrite` |
+| `WORK_THREAD` | the Mentor permits this change and Delivery still wants this generation. The actor and the write marker commit together |
+| `SLACK_POST` that removes the reply to a deleted question | the Slack connection did not become active after the question was erased, because a disconnect also erases questions |
+| `SLACK_POST` that removes a reply for a person's erasure, `FILE_ISSUE` that removes an issue or moves it to private | no check: nothing takes the erasure or the move to private back |
+
+For a new Slack reply, admission runs after credential lookup and connection setup, immediately before the HTTP write.
+The write transaction locks the question and checks that it is still present and unredacted.
+For a Slack post, the same transaction checks Silent Mode after the source check.
+It checks the remaining lease again before it sets the write marker.
+After that transaction commits, the gateway calls Slack without another settings read.
+If the source check refuses, or the owner withdrew the action, the executor ends the action as `CANCELLED` with `WITHDRAWN`, whatever the adapter returns.
+After a Slack 429 the action waits, and the next attempt checks its source again.
+No provider call runs inside a transaction ([Transactions and side effects](./transactions.mdx)).
+
+## What an adapter returns
+
+`MessageRule` decides the next step of an action from the result, the attempts, the fence, the lease, the expiry and the restore check.
+It is a plain function, and `WaitingWorkTest` lists its cases.
+The SQL of the outbox selects the due rows, compares the epoch and writes the step.
+
+A result clears only a fence that its own attempt set.
+If an earlier attempt may have written, the action keeps its fence through each wait, stays `EXECUTING`, and the next attempt reads back first.
+An adapter can write again without that read only if a second write is harmless, such as a delete.
+Only `Absent` clears the fence of an earlier attempt.
+
+| Result | Use it when | Usual outcome | While a restore check is `PENDING` |
+| --- | --- | --- | --- |
+| `Done` | The provider confirmed the effect. | `DONE`, with the provider's reference in `readback_ref`. | `DONE` settles the check as `FOUND`. |
+| `Retry` | The provider proved that it holds nothing from this attempt, and a later attempt may succeed. | `ADMITTED` after the wait, or `FAILED` at the last attempt. With the fence of an earlier attempt, `UNCERTAIN` at the last attempt. | At the last attempt, the check is due now. Otherwise unchanged. |
+| `NotWritten` | The provider refused the one write of this attempt, such as with a rate limit, or the write never left. | `ADMITTED` after the wait. The attempt does not count. | The check stays pending. |
+| `Defer` | Not now: a pace, a workspace that is not active, or a write that can still arrive. Also when a first call went out and a later one was refused. | `ADMITTED` after the wait, or `EXECUTING` if the fence is set. The attempt does not count. An at-most-once kind with its fence set ends `UNCERTAIN`. | The check stays pending. It waits for the lease to end. |
+| `Reread` | The effect may exist, and the provider can be read back. | Still `EXECUTING`, with its fence. The lease ends after the wait, and the next attempt reads back first. At the last attempt, `UNCERTAIN`. | At the last attempt, the check is due now. Otherwise it waits for the lease to end. |
+| `Absent` | A complete read found no match. | A kind with `ActionKind.absenceProvable` can wait without the fence. A Slack reply permits one more post of an eligible answer or ends `UNCERTAIN`. Other kinds treat this as `Reread`. | The check stays pending. |
+| `Uncertain` | The effect may exist. | `UNCERTAIN`. Nothing sends it again. | The check is due now. |
+| `Failed` | The provider refused it, or nobody can receive it. | `FAILED`. | The check is due now. |
+| `Cancelled` | Nothing should be written. | `CANCELLED`. | The check is due now. |
+| `Abandoned` | The fence refused. | Nothing. Another holder owns the action. | The check stays pending. |
+
+An exception from an adapter counts as `Retry` before the fence, and as `Defer` if a limit of the provider caused it.
+After the fence, it counts as `Reread` for a kind that reads back, and as `Uncertain` for an at-most-once kind.
+`ABSENT` ends an action whose readback proved that the effect does not exist and should not be made now.
+
+## End the domain row
+
+`ActionAdapter.ended` gets each action of its kind that ended, in the transaction that ended it.
+An attempt, an expiry, the reaper, a restore check or a restore suppression can end an action, and each one calls it.
+For example, use it to record the first issue or move a report to `STOPPED`.
+It writes to the database only and never calls a provider.
+
+## Read back or send at most once
+
+A provider that can find an earlier write, such as a comment with a marker, reads back.
+When `ActionAttempt.writeStarted()` is true, an earlier attempt may have written.
+Find that write by its marker before you write again.
+
+A provider that cannot read back is an `atMostOnce()` kind, such as `EMAIL`.
+The database refuses to claim such an action again after its write started.
+When its lease expires, the executor ends it `UNCERTAIN` with `LEASE_LOST_AFTER_WRITE`.
+
+## Email
+
+`EmailAdapter` is the only adapter of `EMAIL`, and the only class that talks SMTP.
+Each kind of email is an `EmailNotice`.
+The payload holds the notice's event, not the message.
+The notice prepares the message from the event at enqueue time and again before every attempt.
+So a retry does not reach a person who unsubscribed or lost the role or the address in the meantime.
+
+Each email has a stable `Message-ID` derived from the idempotency key.
+The adapter retries only what the relay provably did not accept: a failed connection, a failed login, or an SMTP reply code of 4xx.
+Any other failure after the message reached the transport ends `UNCERTAIN`.
+
+## Feedback on the work
+
+Posts and edits on the same work share a `work-target:<workspace>:<target>` lane.
+A feedback owns the actions whose idempotency keys start with `feedback:<feedback id>:`. Its newest action is its send.
+`FeedbackSendQueue` enqueues the sends in the transaction that changes the feedback, under the feedback's row lock.
+A new send withdraws only the sends of that feedback.
+A correction waits for proof of its own feedback's uncertain write. It can remove feedback while another write on the same target waits for proof.
+**Check delivery** is available in the feedback drawer when a queued removal or readback still waits for proof of its own write. The check replaces that send and runs ahead of pending posts and edits. After proof, the removal is queued again.
+While a send runs, `queue` refuses a new send with 409. A caller that sees a running send leaves the correction to it.
+`queue` also refuses a `RETRACT` with 409 while a `POST` waits. Any other new send takes the place of a send that waits to start. The queue locks the waiting send before it decides, so no attempt can take that send until the change commits.
+
+When a send ends, its `ended` hook decides, under the feedback's lock, whether the send owes a correction, and queues it.
+So a decision or a mark that commits while the send runs is never lost.
+The hook also settles the feedback's uncertain write when each copy that the write started has a receipt or is proved absent.
+Thus, a send that stores its last receipt and then loses its lease, fails, or ends unproven after a restore does not hold the lane.
+A write with an unknown copy keeps the lane. **Check delivery** is available for it while no check of it is in progress.
+
+The copies keep their own write fences.
+A send calls `beginWrite` before it fences a copy.
+Before it starts a correction, the send holds the developer's data and locks the feedback row.
+It then checks that the mark, withdrawal or removal request still calls for the correction.
+A receipt from an earlier release can be uncertain when the provider did not confirm a reversal of a withdrawal or mark.
+The copy keeps that record because the original words can be on the work.
+While a copy's write may have reached the provider, the send returns `Reread`, and the next attempt reads the copy back by its marker.
+The `ended` hook also projects the copies of a send that ended without its own settlement.
+
+## Carry out an effect at once
+
+`ActionExecutor.runNow` can carry out an admitted lane head with its registered adapter.
+It claims and fences the action in the same way as the scheduled executor.
+A lost notification leaves the committed action due for the executor of any replica.
+
+Slack enqueues one `SLACK_POST` when the turn ends, in the transaction that stores its admitted entries.
+Delivery uses `SlackMessageAdapter` for answers, notices and consent announcements.
+The Mentor supplies the text, checks who can read it and records which parts of an answer arrived.
+[Slack metadata](https://docs.slack.dev/messaging/message-metadata/) carries the delivery key.
+A reply attempt with a write marker reads Slack history with `include_all_metadata=true`.
+It starts at the Slack timestamp of the question in the original DM or thread.
+This includes the first attempt even if the server clock differs from Slack's clock.
+
+| Write marker | History readback | Question still exists | Question was removed |
+| --- | --- | --- | --- |
+| Absent | Skipped | Attempt the post with fresh admission. | Withdraw the reply. |
+| Present | Matching post found | Confirm delivery. | Confirm delivery. |
+| Present | Complete history, no match | For an eligible answer, clear the marker and require fresh admission for one more post. Otherwise end as `UNCERTAIN`. | Withdraw the reply. |
+| Present | Incomplete history, no match | Keep the marker and read again. | Keep the marker and read again. |
+| Present | Unreadable history | Keep the marker and read again. | Keep the marker and read again. |
+
+If Slack or the destination is no longer configured, an attempt with a marker ends as `UNCERTAIN`.
+The attempt limit also ends readback as `UNCERTAIN` if history still does not prove presence or absence.
+Only an answer to a person's question can use an empty history to post again.
+The transaction that clears the marker sets `slack_retry_block` to `REPEATED` and keeps `seen` at `UNKNOWN`.
+Erasure lists the unconfirmed answer while a second post waits or runs, or while a restore check is pending.
+An empty read on the last attempt ends the action as `UNCERTAIN`.
+If the second post stops without a receipt, the first post also stays `UNCERTAIN`, even if Slack refused the second post.
+If Slack confirms the second post, the action ends as `DONE` with that receipt.
+If the first post appears later, Hephaestus has no record of that copy.
+If Slack reports that the bot's answer was deleted, its delivery key blocks the second post.
+When the event cannot identify the answer, this applies to all live answers in that DM that started a write or reserved a second post.
+A deletion before the read finishes sets `REMOVED`. A later deletion stops the second post if it has not started.
+The action then ends as `UNCERTAIN` because the first post is unconfirmed.
+The database guard prevents a second change to this column.
+Live posts with an attempt before the upgrade get `INELIGIBLE` because the previous version did not record this decision.
+The upgrade sets `seen` to `UNKNOWN` for an answer that waits after an earlier attempt.
+It does the same if a later attempt claimed the answer and has no write marker yet.
+The earlier version cleared the marker after an empty read.
+A failure message, a notice and a consent announcement cannot use an empty history to repeat an unknown write.
+An empty history after an unknown notice or announcement leaves it `UNCERTAIN`.
+A workspace admin can still retry the channel activation.
+
+## Retention and erasure
+
+The executor deletes an ended action 30 days after it ended, except a `SLACK_POST` that wants its answer present.
+Slack actions retain their outcome and idempotency key while their question or digest entry remains unredacted.
+The durable ledger change event removes the terminal action, or takes its answer back, after source redaction commits.
+If only the answer is redacted and Slack never confirmed its post, the action stays with the question: a later delete of the question can find the answer by its delivery key.
+If an action is still live then, its settlement removes it after recording any feedback receipts.
+A turn notification never enqueues an action, so a late notification cannot repeat a removed post.
+
+The entry stores only the Slack message reference needed to open a thread. Delivery state has one home in the outbox.
+That is longer than any notice's expiry, so a late redelivery of the event still finds the idempotency key.
+
+`ActionPersonDataCatalog` deletes actions addressed to the erased account or its exact native provider identities.
+The native recipient stays after payload clearing, so erasure can find an unlinked Slack recipient's ended notice.
+Account purge and the instance-admin person job both reach it.
+A pending action is then never carried out.
+A write that already passed its fence still reaches the provider, as it would have a moment earlier.
+
+When a person claims an unclaimed account, `ActionAccountAbsorptionContributor` moves its actions in the transaction of the claim.
+It locks them in id order first, as the restore barrier does, so those two never wait for each other in a cycle.
+It locks their owners before them, as the start and the end of a write do.
+A pending action still runs, and a started write keeps the proof that it may have reached the provider.
+The database refuses any other change of `subjectAccountId`.
+The keys and the lane of a moved action still name the unclaimed account, because the markers at the provider carry them.
+They stay so when another unclaimed account of the same person joins the same account later: only an unclaimed account is the source of a join.
+So read the lane of an existing copy from the payload of its action or from its stored marker, and never compute it from the current account.
+
+## The restore barrier
+
+A restore brings back the outbox as it was at the recovery point.
+An action that was live then can have reached its provider later, and the restored row cannot say so.
+The restore barrier holds every send until each such action is checked or suppressed.
+The code is `RestoreBarrier`, `RestoreChecks` and `RestoreCheckStore`.
+
+The `erasure-recovery` profile raises the barrier and turns on Silent Mode in one transaction, after the privacy journal replay.
+`RestoreHolds` in Accounts orders this hold and the hold of provider changes. `RestoredSendsHold` in Delivery raises the barrier.
+`restore_barrier.raised_for_restore_point` names the recovery point.
+A restart for the same recovery point keeps a barrier that is up, with its check results. Any other start of the profile raises a new one.
+The lift does not wait for Silent Mode.
+After the lift, a refusal by Silent Mode ends an action as at any other time.
+Thus most released sends are withheld and not sent later.
+
+While the barrier is up:
+
+- No claim, `claimById` or `start` takes an action. `start` throws `SendingHeldException` (503).
+- `OutboundEgressGuard` refuses every delivery write. The GitLab token rotation repeats no effect, so it does not ask the guard. It asks `SilentModeQuery`, and it waits while [provider changes are stopped](./provider-resource-cleanup.mdx#stop-provider-changes-at-another-address).
+- The reaper ends nothing, and `withdraw` leaves a row whose `restore_outcome` is `PENDING`. The lane's owner reads such a row as executing.
+
+Each action kind declares a restore scope rule, and every request carries the scope that rule requires.
+A `SourceTime` requires a check while the barrier is up.
+After the lift, it requires a check if it predates the latest barrier's `held_since`.
+A `Target` created before `held_since` requires a check until its workspace records a read for that target and barrier.
+`NotNeeded` means the new action needs no check.
+An action that needs a check must use the queue.
+These checks do not change the recorded lift.
+
+Each kind has one `RestoreTreatment`:
+
+| Treatment | What the barrier does | Outcomes |
+| --- | --- | --- |
+| `CHECK` | A confirmed send settles the check as `FOUND`. Otherwise `ActionAdapter.check` reads the provider by the action's marker. | `FOUND` ends the action `DONE`. `LOCATED` and `ABSENT` leave it to run after the lift. `UNPROVEN` ends it `UNCERTAIN`. |
+| `SUPPRESS` | A confirmed send settles the check as `FOUND`. Otherwise the barrier ends the action `UNCERTAIN` with `RESTORE_UNPROVEN`. Only an at-most-once kind has it. | `FOUND` or `SUPPRESSED` |
+
+Some actions of a `CHECK` kind get `REPEATS` instead of a check, because a second time does no harm.
+These are the `EDIT` and the `RETRACT` of a `WORK_COMMENT`, and the removal of a Slack reply.
+They run again after the lift.
+
+A check holds a 10-minute check lease (`check_token`, `check_leased_until`).
+It ignores lanes, spends no attempt and holds no write fence.
+A check only reads.
+An adapter can return data for its `RestoreFollowUp` to apply in the settle transaction.
+The settle holds the owner's row, matches the check token and locks the action. It then applies that data, before the end hook.
+An incomplete check cannot return follow-up data.
+A check returns `Absent` only after a complete read, or when the action has nothing left to write.
+Any exception counts as `Unknown`: the check runs again after 1 minute, doubling to 15 minutes.
+`Unprovable` ends the action at once with `RESTORE_UNPROVEN` and records its reason.
+
+An instance admin can stop the checks (`RestoreChecks.stop`).
+The request names the barrier by its `heldSince`.
+Each pending check of that barrier then ends `UNPROVEN` with the reason `checks-stopped`.
+Each end takes a share lock on the barrier row, so a lift or a new restore cannot change the barrier during the end.
+The audit event is written before the first end, because the stop uses one transaction for each check.
+An action under a live attempt lease stays pending.
+
+After the lift, an instance admin can hold sends again from now (`POST /admin/restore-barrier/hold`).
+The request names the lift with the exact `heldSince` and `liftedAt` strings from the report.
+The transaction locks that lift and calls `RestoreBarrier.raise` to mark all live actions.
+It then records the previous hold and lift times, the new hold time and the number of marked actions in the audit log.
+If the audit write fails, the transaction rolls back the new hold and its marks.
+A stopped send stays stopped.
+
+`RestoreBarrierReport` shows the barrier, the count of each outcome and the marked actions, with no payload or recipient.
+
+The raise also marks an action that an attempt holds under a live lease.
+The executor's lease rule cannot tell an attempt that runs now from a lease that the restore brought back.
+
+- No check or suppression starts while the lease is live, because a read could race the attempt's write.
+- While the check is `PENDING`, an attempt can end the action only with `DONE`.
+  The same statement records `FOUND` and clears any check token.
+  A late confirmation can still settle the action if the epoch matches.
+  A check with the old token then records nothing.
+- The barrier itself can cause a `CANCELLED` result with `SILENCED` when the guard refuses a write.
+  All `CANCELLED`, `FAILED` and `UNCERTAIN` results leave the action to its check.
+  So does a `Retry` or `Reread` at the last attempt.
+  The statement keeps the payload and makes the pending check due now.
+  If no write may have reached the provider, the action returns to `ADMITTED`.
+  Otherwise it keeps its fence and stays `EXECUTING` with a lease that ends now, so the first attempt after the lift reads back first.
+  The attempt does not count, so even at the limit an `ABSENT` action can run again after the lift.
+- A `Defer` leaves the check pending.
+  With attempts left, a `Retry` releases the lease, unless an earlier attempt may have written. A `Reread` holds it until its wait ends.
+- If the restore brought back a lease without its attempt, the check waits until the lease runs out.
+- The guard trigger lets only a write without a check token end an action as `FOUND` under a live lease. A check holds a token.
+
+The barrier cannot lift while a live lease delays a pending check.
+
+For a copy on the work, the check reads all delivery markers on the GitHub or GitLab target.
+It raises each candidate lane's generation floor from the published and draft markers.
+The candidates are the target's author and the accounts with restored feedback on it.
+Only a published part can prove delivery.
+The settle records a complete target read and recovers its confirmed parts.
+It also records a confirmed part that an incorrect mark or a removal request of the developer holds back.
+If the mark or the request still stands when the check ends the action, the end queues the removal of that part.
+If the mark was removed during the check, the check records what it found. Removing the mark does not queue a send of the parts that stayed withheld.
+If the check of a send that has not started ends `ABSENT`, the send posts the missing parts after the lift.
+When a lost post matches the lane but has a different key, adoption can replace an unstarted action with an edit.
+The edit takes only the found parts that the action still plans. A planned part that was not found ends as failed.
+If other feedback on the same work records a found part, the edit of that part does not start. Only that part is withheld, with `PUBLIC_HISTORY_CHANGED`. The edits of the other found parts continue.
+If something holds back a found part before its edit starts, the end of the edit can record the part. It then queues the removal if the mark or the request still stands and no other write of the feedback needs proof.
+A removal request records each found part. An incorrect mark records only a part whose key names this feedback. If a part has both, the request decides.
+A part that other feedback on the same work records is never recorded here.
+A started action still needs readback.
+If an unclaimed account is claimed between the restore and the check, the check does not recognize a held-back part that a later send posted. A removal request leaves an unrecognized part on the work.
+A thread resolution checks the state of its provider thread.
+If a newer request replaced it, or its note is gone, its check ends `ABSENT` without a read. The attempt after the lift looks for work again and writes only what the request still asks.
+
+A row that this build cannot decode gets `NOT_DECODED` and does not hold the lift.
+A later release that can decode such a row runs it without a check, so its write can repeat.
+The database refuses a claim of a `PENDING` row, so a release that does not know the barrier cannot send it either.
+The barrier lifts when no row is `PENDING`, and it stores the count of each outcome in `lift_counts`.
+A row that its caller enqueued while the lift ran can commit `PENDING` after it.
+Checks therefore run after the lift too, and claims skip a `PENDING` row until its check ends.
+After the lift, the usual outbox rules apply.
+For example, the reaper ends a restored action whose last lease expired without a result.
+If the reaper expires an action with a restore outcome, it records `RESTORE_HELD`.
+
+### Slack restore checks
+
+For each live Slack reply, notice, or consent announcement, the restore barrier reads the action's
+channel or thread for its delivery key.
+A reply check uses the route stored on the action, even if the developer moved to a different DM.
+The check reads at most 20 pages. The source time is the time of the question, the message or edit that triggered a notice, or the first activation request for the channel setup.
+The history window can start earlier to include a previous notice or to allow for different clocks.
+
+- A matching message from the installed bot ends the action as `FOUND`. It keeps the Slack receipt.
+  A found reply also records its DM on the question, so that an erasure can find the reply later.
+- A complete read with no match gives `ABSENT` if the source dates from the start of the hold or later. The action can run after the lift.
+  For an older or unknown source, the check ends as `UNPROVEN` with `SLACK_MESSAGE_NOT_FOUND`.
+  Slack can have deleted the post since the backup, even if the action was enqueued after the restore.
+- If the read fails or stops before it can prove presence or absence, the action stays `PENDING`.
+- A consent announcement whose text differs from the current one ends as `UNPROVEN` with `NOTICE_OUTDATED`.
+  The channel shows **Activation failed**, and Hephaestus does not read it.
+  **Retry activation** puts the current text in the channel.
+
+The existing channel join check reads the app's Slack membership.
+The restore checks for mentor posts are in [PR #6304](https://github.com/hephaestus-build/Hephaestus/pull/6304).
+
+### Issues of a report
+
+Each GitHub issue of a report is one `FILE_ISSUE` action, and the action stays as long as the report.
+Its key holds the marker that the issue body carries:
+
+- The first issue of a report has the key `issue:<report id>`.
+- Each publication has the key `issue:<promotion marker>`. The marker derives from the private issue that it starts from (`IssueRenderer.promotionMarker`), so no two publications share one.
+- A private issue that the migration to 1.0 took over can have an unknown marker. Its key is `issue:<report id>#<number>`.
+
+The payload says what the action does: file, publish, move to private, or remove.
+A move to private is a new revision of the action of the issue that moves, because the issue keeps its marker.
+So a report that is filed, published, made private and published again has three actions.
+
+**Make private** can come while the publication of the issue still has to comment on the private issue and close it.
+Then the move replaces that wish on the same action (`ReportIssues.replace`), in the transaction that ends the `/publish` request:
+
+- The action keeps its lane, its place and what is known about an earlier write. Only the wish and its revision change.
+- The old attempt can no longer write or end the action.
+- If an attempt still holds the action, the move starts one minute after the lease, so that a request on its way can arrive.
+- The guard trigger refuses a new wish that forgets a possible write or that starts before the lease ends.
+
+**Pause** does not hold a move back.
+
+`readback_ref` says where the issue is: its repository, its number and the time from which a search reads.
+An attempt that can make an issue records the repository in the transaction that starts its write.
+A GitHub response that shows the issue sets `confirmed` in the place.
+A timeout on a comment or close of the private issue leaves the public issue confirmed.
+A move clears the mark in the transaction that starts the transfer.
+If the attempt wrote nothing and no earlier write is in doubt, the action restores the previous place.
+While the result is unclear, only the admin sees the last known link.
+Two actions can have a write without a place: one whose write is the comment that refuses a `/publish`, and one that a restored backup holds from before its first write.
+The issue that a report has now is the last action, by id, that wants an issue and has a number (`ReportIssues.current`).
+
+A lane runs one action at a time. All writes about a report share the lane `file_issue:<report id>`.
+Each removal has a lane of its own, so an issue that GitHub does not let go holds back no other one.
+This is the only kind whose removal changes the lane. The guard trigger of the table allows that only for `FILE_ISSUE`.
+
+The retention of the outbox keeps the action of an issue, and also a removal that waits for an instance admin.
+It deletes only a removal that ended because a complete search showed that nothing is left.
+
+### Removal of the issues of a report
+
+The erasure of a reporter or a workspace turns each action that can have an issue into its removal, in one transaction.
+It locks the reports first and then the actions, both in the order of their ids ([Lock in one order](./transactions.mdx#lock-in-one-order)).
+The removal has no account and no text. It keeps the place, and it starts at once.
+If an attempt still holds the action, the removal starts one minute after the lease, so that a request on its way can arrive.
+If the action already waits longer, for example after a move took the lease from an attempt, the removal keeps that wait.
+The erasure deletes an action that never wrote.
+
+A restored backup can hold such an action although its issue exists, and the recovery erases before the barrier marks an action.
+If no action owns the first issue, `IssueErasure` queues a search by the report’s marker.
+Before handover, only an erasure replay queues this search. It uses the public destination when available.
+That search also checks the private destination.
+With only a private destination, it searches there. After handover, the report keeps the repository for the search.
+The search starts at the creation time of the report. Sending a saved report to GitHub restarts only the filing clock.
+If a restore barrier marks the search, the restore check decides about it.
+
+A removal looks for its issue by the marker, unless it knows the number.
+It moves a public issue to the private destination, replaces the text and closes the issue.
+It reads the issue by its node ID. Only a read that confirms the close lets the removal end `DONE`.
+An admin then deletes the issue and its history on GitHub.
+If it does not finish in 30 days, or GitHub refuses it, it ends unfinished, and an admin takes over.
+If a write can have made the issue, a removal that finds none tries again until its 30 days end.
+Otherwise one complete search ends it:
+
+- The search for a private first issue ends unfinished if no issue has the marker and the report has a later issue. Then the first issue existed, so an admin looks for it. If the issue of another action has the marker, the search ends without a step.
+- Any other search ends without a step, because most reports have no such issue.
+
+The scrub of an issue with an unknown marker removes the marker that the search for the first issue reads.
+So its first attempt looks for that marker before it writes. If its own issue has the marker, it deletes the search (`IssueRemoval.endSearchForThis`).
+If that look fails, the scrub does not wait for it, and the search can leave a step that proves unnecessary.
+
+Each private issue can lead to a public one that has no action, because a restore can lose a publication.
+So a removal that has a private issue adds the removals of the two issues that can follow it: under the promotion marker and under the earlier promotion marker.
+If they find an issue that is private now, it leads to the next one in the same way (`ReportIssues.addSuccessors`).
+
+Two issues that carry one marker are no answer. A removal without a number takes neither and tries again.
+
+### Product-feedback restore checks
+
+Product feedback writes only to GitHub, so each check reads the GitHub issues of the instance app by their marker.
+A read that fails, or a repository that the app cannot reach, proves nothing: the action stays `PENDING`.
+
+| `FILE_ISSUE` that | The check reads | Result |
+| --- | --- | --- |
+| files a report | The report's marker in its repository. For a public report, also in the private destination, because a move keeps the marker. | `FOUND`, or `ABSENT`. After a possible write, `UNPROVEN` instead of `ABSENT`. An issue found in the private destination moves the filing there. |
+| moves an issue | The marker of the moved issue in the target repository. If no issue has it, also the earlier promotion marker. | `FOUND`, or `ABSENT`, also after a possible write. `UNPROVEN` if an issue there has the earlier promotion marker. |
+| publishes a report | The promotion marker in the frozen recipient, else in the public destination, then in the private destination. In the public repository, also the earlier promotion marker. | `LOCATED`: the check freezes the recipient, and the comment and the close run after the lift. Else `ABSENT`, or `UNPROVEN` after a possible create. A report that is already public is `LOCATED` without a read. |
+| removes an issue | For a public issue, its marker in the private destination, then in its own repository. A place without repository IDs first resolves its name. | `LOCATED`: the action keeps where the issue is, and the scrub repeats after the lift. A known number that cannot have moved needs no read. Else `UNPROVEN` with `MARKER_REMOVED`. |
+
+A possible write is a set fence, or `seen` `UNKNOWN`.
+After a possible create, a read that finds nothing proves nothing, because GitHub can list a new issue late. The check then ends `UNPROVEN` with `WRITE_UNCONFIRMED`.
+The attempts that file or publish follow the same rule: after a possible create they create nothing more, and if no read finds the issue, the last attempt ends `UNCERTAIN`.
+
+A move of one issue cannot make a second issue.
+So each attempt to move first reads, and sends the move when it finds no moved issue, also after a possible write.
+
+The check of a filing does not read the promotion marker.
+A report that was filed and published in the lost interval is found by its private issue, which stays where it was filed.
+So the filing records the closed private issue.
+
+The follow-up reads the `/publish` comment on it again and queues the publication again.
+While the report is private, each attempt of a publication reads its promotion marker before it writes, from the filing's first attempt on.
+It reads the current public destination, then the private destination.
+So the new command finds the public issue and records it, and it creates no second public issue.
+
+Recovery replays erasures before a follow-up can read the command.
+The [removals](#removal-of-the-issues-of-a-report) search by marker even if the backup has no command or first action.
+Before a move, the removal checks whether the issue is already in the private repository.
+Each private issue that it finds leads to the next publication.
+
+Each search keeps the destination name that it had when the erasure queued it.
+If the destinations changed after the backup, follow step 8 of [Recover the live installation](../admin/backup-restore#recover-the-live-installation).
+A later change to the destinations cannot redirect a queued search.
+
+A report in `HELD` or `QUEUED` at the backup can already have an issue when the server starts again.
+Its next handover can create a second issue.
+
+A follow-up for a report that still exists needs the `/publish` comment and access to the repository.
+A deleted comment or an unreachable repository can prevent the follow-up from linking the issue.
+If the destination changed, check for an existing publication before another `/publish`.
+After a move and another publication, the follow-up must read the later command to link its issue.
+
+A publication never moves the private issue: GitHub cannot transfer an issue from a private repository to a public one.
+So when the reporter makes a published issue private and then allows public again, `/publish` creates a new public issue.
+An issue that the command finds in the private destination is never the filing's own issue, because that one carries another marker.
+It is a publication and a move to private that a restore lost.
+
+The filing takes that issue, and its action ends `DONE` with the private place.
+The filing also takes the result of the move: the reporter does not allow public, as after each **Make private**.
+The command goes on as the publication of that issue, so it refuses, and the reporter can allow public again.
+It posts this refusal on the found issue, not on the issue where the maintainer commented.
+
+An issue that `/publish` created before 1.0 carries the earlier promotion marker, derived only from the report's id (`IssueRenderer.earlierPromotionMarker`).
+Every publication of a report shared it, and a move to private keeps it.
+These reads use it:
+
+- A `/publish` attempt reads it in the frozen recipient, else in the public destination.
+- An erasure or a removal that knows a private issue adds one search under it in the public destination.
+
+After an unclear answer, **Make private** of such an issue finds no moved copy, so it sends the move again.
+If GitHub moves the issue, the move ends `DONE`.
+If GitHub moved it before, GitHub refuses, and the last attempt ends the move `UNCERTAIN`. The report then shows **Visibility unknown**.
+A new **Make private** names the same issue, so it meets the same refusal.
+
+If the private destination does not resolve, a `/publish` attempt cannot prove that no move exists.
+A command that is refused for another reason posts that refusal at once, because a refusal writes nothing public.
+Otherwise the attempt retries. If no create can have started, the last attempt posts that the report cannot be published now because the private repository is unreachable.
+A maintainer can then comment `/publish` again.
+In a restore check, an unreachable private destination keeps an action that publishes or removes an issue `PENDING`, so it holds the barrier until access returns.
+
+The edit and the close of a removal are safe to repeat, so a known issue that cannot have moved is `LOCATED` with no read.
+The scrub removes the marker, and the restore can lose the issue number that the removal kept.
+So a removal whose issue no repository shows ends `UNPROVEN` with `MARKER_REMOVED`, with or without a known number.
+A maintainer then finishes it from its place, as for an unfinished scrub.
+A removal whose issue was never created also goes to a maintainer, because no read can tell the two cases apart.
+
+## Observe it
+
+The executor's metrics (`action.attempts`, `action.ended`) and the backlog gauges of `ActionBacklogSampler` are in the [Metrics](/admin/metrics#outbox-metrics), with their alerts.
+A new kind gets its series and alerts without a change there: each is labelled by `kind`.
+The executor's log events, such as `action.ended.uncertain`, are in the [Log records](/admin/log-records#agent-run-and-outbox-events).
+Each names `action.id` and `action.kind`, never the payload.
+
+## Rows from a newer build
+
+During a rolling update, a newer replica can write a row that an older replica cannot decode.
+The row has a kind that the older build lacks, or a known kind with a variant that its adapter lacks.
+Examples are an email of a new notice, an enum value in an email's event, and a send action in a feedback's key.
+The older replica does not claim, reclaim, reap or count such a row. It never ends it as failed.
+The newer replica decides it.
+The row still holds its lane: a supported action behind it waits until a replica that knows the row ends it.
+
+Each adapter declares what it decodes, in `ActionAdapter.variants()`. There is no default:
+
+- `ActionVariants.one(Payload.class)` states that the payload names no variant. Its enum components are still checked.
+- `ActionVariants.tagged(tag, body, bodies)` states that a string property of the payload selects the variant, with one body record for each tag.
+- `ActionVariants.keySuffix(values)` states that the last segment of the idempotency key selects the variant.
+
+Each declaration becomes one JSON path. The claims, the reaper and the backlog gauges select only the rows that the path of their kind selects.
+The path derives from the declared types, so the values that an adapter decodes have one home.
+A new variant ships as a new kind, or as a new tag or suffix value that its adapter declares.
+A new operation of `WORK_COMMENT` is a new suffix value. Also add it to `ck_agent_action_operation` in your branch's changelog.
+A new field of an existing variant is optional.
+The retention sweep reads ended rows, which have no payload, so it selects by kind only.
+
+A read of one lane or of named keys does not filter, because a skipped row would let the caller enqueue under its generation.
+A reader that decodes the row, such as the feedback send lane, fails on an unknown kind or variant instead.
+
+## Add a kind
+
+1. Add the value to `ActionKind`. Set `atMostOnce` and `instanceLevel`. If the kind removes something at the provider, add it to `ActionKind.wanted()`.
+2. Add the value to `ck_agent_action_kind` in your branch's changelog. If the kind is at most once, add it to `guard_agent_action`. If it is instance-level, add it to `ck_agent_action_workspace`.
+3. Write the adapter in the module that owns the effect. Declare what it decodes in `variants()` ([Rows from a newer build](#rows-from-a-newer-build)).
+   If the kind's restore treatment is `CHECK`, declare `check` in the adapter itself. `RestoreCheckCoverageArchTest` fails on an adapter that inherits it.
+4. Keep the domain lifecycle, such as a feedback's state, on the domain row. The outbox owns only the delivery of the effect. Move the domain row in `ended`.
+5. Delete the delivery code that the kind replaces, in the same pull request.
+
+## Test it
+
+The scheduler is off in tests.
+`ActionTestSupport.drain` makes every waiting action due and runs the executor until no action is due.

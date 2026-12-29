@@ -1,0 +1,70 @@
+display_information:
+  name: Hephaestus
+  description: Hephaestus is an AI mentor. Ask about your team's practices in Slack. Ask in the app about your own work and feedback.
+
+features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  agent_view:
+    agent_description: Hephaestus is an AI mentor. Ask about your team's ways of working here. Ask in the app about your own work and feedback.
+    suggested_prompts:
+      - title: Team practices
+        message: Which practices does our team follow?
+      - title: Working together
+        message: Which practices help us work together?
+      - title: Testing changes
+        message: What do our practices say about testing a change?
+      - title: Small changes
+        message: How can a team split a large change into smaller steps?
+  bot_user:
+    display_name: Hephaestus
+    always_online: false
+
+oauth_config:
+  redirect_urls:
+    - https://<host>/api/oauth/callback/slack
+    - https://<host>/api/login/oauth2/code/slack
+  scopes:
+    bot:
+      - chat:write
+      - im:history
+      - channels:history
+      - groups:history
+      - channels:read
+      - channels:join
+      - groups:read
+      - users:read
+    user:
+      - openid
+      - profile
+      - email
+
+settings:
+  event_subscriptions:
+    request_url: https://<host>/webhooks/slack
+    bot_events:
+      - message.im
+      - message.channels
+      - message.groups
+      - member_joined_channel
+      - channel_archive
+      - channel_deleted
+      - channel_left
+      - channel_rename
+      - group_archive
+      - group_deleted
+      - group_left
+      - group_rename
+      - app_home_opened
+      - app_uninstalled
+      - tokens_revoked
+  interactivity:
+    is_enabled: true
+    # Served by the application server, which commits consent before Slack is acknowledged; the
+    # Helm chart routes this exact path there on the public host.
+    request_url: https://<host>/webhooks/slack/interactivity
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

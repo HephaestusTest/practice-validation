@@ -1,0 +1,438 @@
+{{- include "hephaestus.databaseSecretCheck" . }}
+{{- include "hephaestus.renamedKeyCheck" . }}
+{{- $name := include "hephaestus.name" (dict "root" . "component" "server") }}
+{{- $config := .Values.config }}
+{{- $journal := include "hephaestus.privacyJournal.storage" . | fromJson }}
+{{- $sandbox := .Values.sandbox }}
+{{- $drain := int .Values.server.drainTimeoutSeconds }}
+{{- $connections := include "hephaestus.databaseConnectionCapacity" . | fromJson }}
+{{- $grace := ternary (add $drain 120) 45 $sandbox.enabled }}
+{{- /* The schema wait (HEPHAESTUS_DATABASE_MIGRATION_WAIT, 10 minutes) plus two minutes to boot and finish starting. */}}
+{{- $startupSeconds := 720 }}
+{{- $backups := eq (include "hephaestus.backupsRead" .) "true" }}
+{{- $api := eq (include "hephaestus.kubernetesApiAccess" .) "true" }}
+{{- if $api }}
+{{- include "hephaestus.kubernetesApiCheck" . }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "server") | nindent 4 }}
+automountServiceAccountToken: false
+{{- if $api }}
+---
+# The server reads its own Pod and that Pod's ReplicaSet for the Deployment revision of its rollout. RBAC cannot name a
+# Pod or a ReplicaSet before Kubernetes creates it, so the Role grants get on all of them in this namespace, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "hephaestus.name" (dict "root" . "component" "rollout-reader") }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "server") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "hephaestus.name" (dict "root" . "component" "rollout-reader") }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "server") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "hephaestus.name" (dict "root" . "component" "rollout-reader") }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  selector:
+    {{- include "hephaestus.selectorLabels" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  # The migration Job owns the schema; the server waits for it.
+  # server.stopped stops the servers; server.replicas keeps sizing PostgreSQL, so PostgreSQL does not restart.
+  replicas: {{ include "hephaestus.replicas" (dict "root" . "replicas" (ternary 0 .Values.server.replicas .Values.server.stopped)) }}
+  # Allow the old servers to drain and their replacements to start before declaring a stalled rollout.
+  progressDeadlineSeconds: {{ add $grace $startupSeconds }}
+  # The inbox leases order each item across replicas; claim epochs fence sandbox results.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "hephaestus.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "hephaestus.podLabels" (dict "root" . "component" "server") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      # The Kubernetes API, only for the sandboxes (the Role in sandbox.yaml), the backup schedules (the Role in
+      # postgresql-backup.yaml) and the revision of its rollout (the Role below). Without it, the server has no token.
+      automountServiceAccountToken: {{ $api }}
+      priorityClassName: {{ include "hephaestus.priorityClass" (dict "root" $ "tier" "roles") }}
+      enableServiceLinks: false
+      securityContext:
+        {{- include "hephaestus.podSecurityContext" (dict "user" 1002 "group" 1001) | nindent 8 }}
+      # The preStop pause, the HTTP phase (SHUTDOWN_TIMEOUT, 20 s), the event consumer's wait (10 s) and headroom. ShutdownFitsGraceTest checks the sum. With sandboxes, the review drain comes first, then two
+      # minutes for the shutdown phases and the sandboxes' stop calls.
+      terminationGracePeriodSeconds: {{ $grace }}
+      {{- if $sandbox.enabled }}
+      # A server on a lost node leaves its claims to their leases; a replacement starts soon.
+      tolerations:
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 60
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 60
+      {{- end }}
+      containers:
+        - name: server
+          image: {{ include "hephaestus.image" (dict "root" . "name" "server") | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            {{- include "hephaestus.env.databasePool" (dict "maximumPoolSize" $connections.serverPool "minimumIdle" .Values.server.databasePool.minimumIdle) | nindent 12 }}
+            - name: HEPHAESTUS_CONNECTIONS_INBOX_CONCURRENCY
+              value: {{ .Values.server.inboxClaimers | quote }}
+            {{- include "hephaestus.env.pod" . | nindent 12 }}
+            {{- include "hephaestus.env.release" . | nindent 12 }}
+            {{- include "hephaestus.env.shared" . | nindent 12 }}
+            {{- include "hephaestus.env.storedData" . | nindent 12 }}
+            {{- include "hephaestus.env.ingestion" . | nindent 12 }}
+            {{- include "hephaestus.env.scm" . | nindent 12 }}
+            - name: SPRING_PROFILES_ACTIVE
+              value: prod
+            # The buildpack's 10M direct-memory default sits below this role's HTTP footprint.
+            # A flight recording runs at all times, in /tmp, which survives a container restart: after a liveness
+            # restart, the previous process's pinned virtual threads and monitor waits are on disk.
+            # docs/admin/production-operations-runbook.mdx, HephaestusServerRestarting.
+            # The image's AOT cache loads only with the module set that the image gives every launch, so these options
+            # add no module, agent or object-layout option (ADR 0067, update "the image ships an AOT cache that every run mode loads").
+            {{- $recording := "-XX:FlightRecorderOptions=repository=/tmp/jfr -XX:StartFlightRecording=settings=default,disk=true,maxage=6h,maxsize=256m,dumponexit=true,filename=/tmp/jfr/exit-%t.jfr" }}
+            - name: JAVA_TOOL_OPTIONS
+              value: -XX:MaxDirectMemorySize=128M {{ $recording }}
+            # The buildpack's memory calculator sizes the heap from these and the limit: values.yaml § server.jvm.
+            - name: BPL_JVM_HEAD_ROOM
+              value: {{ .Values.server.jvm.headRoomPercent | quote }}
+            - name: BPL_JVM_THREAD_COUNT
+              value: {{ .Values.server.jvm.threadCount | quote }}
+            # The volume holds the mirrors and the snapshots that run at once: _helpers.tpl hephaestus.gitCacheBytes.
+            - name: GIT_MAX_CACHE_BYTES
+              value: {{ include "hephaestus.gitCacheBytes" . | quote }}
+            - name: GIT_MAX_SNAPSHOT_BYTES
+              value: {{ include "hephaestus.gitSnapshotBytes" . | quote }}
+            # Practice reviews and conversation turns run only with their sandboxes.
+            - name: AGENT_ENABLED
+              value: {{ $sandbox.enabled | quote }}
+            {{- if $sandbox.enabled }}
+            {{- include "hephaestus.env.sandbox" . | nindent 12 }}
+            {{- end }}
+            - name: HEPHAESTUS_RESEARCH_ORGANIZATION
+              value: {{ $config.researchOrganization | quote }}
+            - name: HEPHAESTUS_RESEARCH_MIN_PEOPLE
+              value: {{ $config.researchMinPeople | quote }}
+            - name: HEPHAESTUS_WORKSPACE_CREATIONPOLICY
+              value: {{ $config.workspaceCreationPolicy | quote }}
+            - name: HEPHAESTUS_PUBLIC_ACTIVITY_ENABLED
+              value: {{ $config.publicActivity.enabled | quote }}
+            - name: HEPHAESTUS_PUBLIC_ACTIVITY_REPOSITORY_VISIBILITY_MAX_AGE
+              value: {{ $config.publicActivity.repositoryVisibilityMaxAge | quote }}
+            - name: HEPHAESTUS_PUBLIC_USAGE_ENABLED
+              value: {{ $config.publicUsage.enabled | quote }}
+            - name: HEPHAESTUS_LLM_DISPLAY_CURRENCY
+              value: {{ $config.llmDisplayCurrency | quote }}
+            {{- include "hephaestus.env.modelEgress" . | nindent 12 }}
+            {{- include "hephaestus.privateCaEnv" . | nindent 12 }}
+            - name: SYNC_RUN_ON_STARTUP
+              value: {{ $config.sync.runOnStartup | quote }}
+            - name: SYNC_TIMEFRAME_DAYS
+              value: {{ $config.sync.timeframeDays | int | quote }}
+            - name: SYNC_CRON
+              value: {{ $config.sync.syncCron | quote }}
+            - name: SYNC_COOLDOWN_MINUTES
+              value: {{ $config.sync.cooldownMinutes | int | quote }}
+            - name: SYNC_BACKFILL_ENABLED
+              value: {{ $config.sync.backfill.enabled | quote }}
+            - name: SYNC_BACKFILL_BATCH_SIZE
+              value: {{ $config.sync.backfill.batchSize | int | quote }}
+            - name: SYNC_BACKFILL_RATE_LIMIT_THRESHOLD
+              value: {{ $config.sync.backfill.rateLimitThreshold | int | quote }}
+            - name: SYNC_BACKFILL_INTERVAL_SECONDS
+              value: {{ $config.sync.backfill.intervalSeconds | int | quote }}
+            {{- if ge (int $config.email.rateLimit.optionalDailyCapacity) (int $config.email.rateLimit.dailyCapacity) }}
+            {{- fail "config.email.rateLimit.optionalDailyCapacity must be lower than dailyCapacity" }}
+            {{- end }}
+            - name: HEPHAESTUS_EMAIL_RATE_LIMIT_DAILY_CAPACITY
+              value: {{ $config.email.rateLimit.dailyCapacity | int | quote }}
+            - name: HEPHAESTUS_EMAIL_RATE_LIMIT_OPTIONAL_DAILY_CAPACITY
+              value: {{ $config.email.rateLimit.optionalDailyCapacity | int | quote }}
+            {{- if .Values.postgresql.bundled }}
+            {{- $volumeMi := include "hephaestus.quantityUnits" (dict "value" .Values.postgresql.persistence.size "unit" 1048576 "roundDown" true) | int64 }}
+            {{- if lt $volumeMi 1 }}
+            {{- fail "postgresql.persistence.size must be at least 1Mi" }}
+            {{- end }}
+            # The volume of the bundled PostgreSQL, which the database size alert compares against.
+            - name: HEPHAESTUS_DATABASE_VOLUME_SIZE
+              value: {{ printf "%dMB" $volumeMi | quote }}
+            {{- end }}
+            {{- if $backups }}
+            # The backup CronJobs whose newest success the backup staleness alert reads.
+            - name: HEPHAESTUS_DATABASE_BACKUP_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: HEPHAESTUS_DATABASE_BACKUP_CRONJOBS
+              value: {{ include "hephaestus.backupCronJobs" . | fromJsonArray | join "," | quote }}
+            {{- end }}
+            # Who backs up the database, for the alert on a bundled PostgreSQL without a backup.
+            - name: HEPHAESTUS_DATABASE_BACKUP_COVERAGE
+              value: {{ include "hephaestus.backupCoverage" . | quote }}
+            - name: HEPHAESTUS_AUTH_ISSUER
+              value: {{ printf "https://%s" .Values.host | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "HEPHAESTUS_AUTH_STATE_COOKIE_KEY") | nindent 12 }}
+            # The auth layer runs on this role only.
+            - name: HEPHAESTUS_AUTH_ASSURANCE_ENFORCED
+              value: {{ $config.auth.assuranceEnforced | quote }}
+            {{- with $config.auth.signingKeyNotBefore }}
+            - name: HEPHAESTUS_AUTH_SIGNING_KEY_NOT_BEFORE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: HEPHAESTUS_AUTH_BOOTSTRAP_ADMINS
+              value: {{ $config.auth.bootstrapAdmins | join "," | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "HEPHAESTUS_AUTH_BOOTSTRAP_TOKEN" "optional" true) | nindent 12 }}
+            - name: HEPHAESTUS_AUTH_BROWSER_EXTENSION_IDS
+              value: {{ $config.auth.browserExtensionIds | join "," | quote }}
+            - name: HEPHAESTUS_AUTH_PASSKEYS_INSTANCE_ADMIN_REQUIRED
+              value: {{ $config.auth.passkeys.instanceAdminRequired | quote }}
+            - name: HEPHAESTUS_AUTH_PASSKEYS_WORKSPACE_ADMIN_REQUIRED
+              value: {{ $config.auth.passkeys.workspaceAdminRequired | quote }}
+            - name: HEPHAESTUS_AUTH_PASSKEYS_RP_ID
+              value: {{ $config.auth.passkeys.rpId | quote }}
+            - name: HEPHAESTUS_AUTH_PASSKEYS_ALLOWED_ORIGINS
+              value: {{ $config.auth.passkeys.allowedOrigins | join "," | quote }}
+            - name: HEPHAESTUS_AUTH_PASSKEYS_ADMIN_MAX_AGE
+              value: {{ $config.auth.passkeys.adminMaxAge | quote }}
+            - name: GITHUB_OAUTH_CLIENT_ID
+              value: {{ $config.github.oauthClientId | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "GITHUB_OAUTH_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: GITHUB_APP_CLIENT_ID
+              value: {{ $config.github.appClientId | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "GITHUB_APP_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: GITHUB_APP_INSTALLATION_URL
+              value: {{ $config.github.appInstallationUrl | quote }}
+            {{- with $config.figma.oauthClientId | trim }}
+            - name: FIGMA_OAUTH_ALLOW_ACCOUNT_CREATION
+              value: {{ $config.figma.allowAccountCreation | quote }}
+            - name: FIGMA_OAUTH_CLIENT_ID
+              value: {{ . | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" $ "env" "FIGMA_OAUTH_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            {{- end }}
+            - name: GITLAB_OAUTH_CLIENT_ID
+              value: {{ $config.gitlab.oauthClientId | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "GITLAB_OAUTH_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: GITLAB_OAUTH_BASE_URL
+              value: {{ $config.gitlab.oauthBaseUrl | quote }}
+            - name: GITLAB_OAUTH_DISPLAY_NAME
+              value: {{ $config.gitlab.oauthDisplayName | quote }}
+            {{- range $id, $provider := $config.auth.oidcProviders }}
+            {{- $prefix := printf "HEPHAESTUS_AUTH_LOGINPROVIDERS_%s" (upper $id) }}
+            - name: {{ $prefix }}_TYPE
+              value: "OIDC"
+            - name: {{ $prefix }}_BASEURL
+              value: {{ $provider.issuer | quote }}
+            - name: {{ $prefix }}_CLIENTID
+              value: {{ $provider.clientId | quote }}
+            - name: {{ $prefix }}_DISPLAYNAME
+              value: {{ $provider.displayName | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" $ "env" (printf "%s_CLIENTSECRET" $prefix) "key" (printf "OIDC_%s_CLIENT_SECRET" (upper $id))) | nindent 12 }}
+            {{- end }}
+            - name: PAGE_EXPERIENCE_METRICS
+              value: {{ $config.pageExperienceMetrics | quote }}
+            - name: BROWSER_FAULT_REPORTS
+              value: {{ $config.browserFaultReports | quote }}
+            - name: PAGE_TOOLS
+              value: {{ $config.pageTools | quote }}
+            # The web app's security contact and legal pages (ADR 0100).
+            - name: SECURITY_CONTACT
+              value: {{ .Values.server.securityContact | quote }}
+            {{- if .Values.server.legalOverrides }}
+            - name: LEGAL_OVERRIDES_DIRECTORY
+              value: /etc/hephaestus/legal
+            {{- end }}
+            - name: HEPHAESTUS_MCP_ENABLED
+              value: {{ $config.mcpEnabled | quote }}
+            - name: HEPHAESTUS_MENTOR_REVIEW_ENABLED
+              value: {{ $config.mentorReviewEnabled | quote }}
+            - name: SLACK_CLIENT_ID
+              value: {{ $config.slack.clientId | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "SLACK_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: OUTLINE_OAUTH_BASE_URL
+              value: {{ $config.outline.oauthBaseUrl | quote }}
+            - name: OUTLINE_OAUTH_DISPLAY_NAME
+              value: {{ $config.outline.oauthDisplayName | quote }}
+            - name: OUTLINE_OAUTH_CLIENT_ID
+              value: {{ $config.outline.oauthClientId | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "OUTLINE_OAUTH_CLIENT_SECRET" "optional" true) | nindent 12 }}
+            - name: SPRING_MAIL_HOST
+              value: {{ $config.email.host | quote }}
+            - name: SPRING_MAIL_PORT
+              value: {{ $config.email.port | int | quote }}
+            - name: SPRING_MAIL_USERNAME
+              value: {{ $config.email.username | quote }}
+            {{- include "hephaestus.secretEnv" (dict "root" . "env" "SPRING_MAIL_PASSWORD" "optional" true) | nindent 12 }}
+            # A relay without a username takes no credentials: an internal relay.
+            - name: SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH
+              value: {{ ne $config.email.username "" | quote }}
+            # STARTTLS on submission (587), or implicit TLS (465). Both verify the relay.
+            - name: SPRING_MAIL_PROPERTIES_MAIL_SMTP_SSL_ENABLE
+              value: {{ eq $config.email.tls "implicit" | quote }}
+            - name: SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE
+              value: {{ eq $config.email.tls "starttls" | quote }}
+            - name: SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_REQUIRED
+              value: {{ eq $config.email.tls "starttls" | quote }}
+            - name: HEPHAESTUS_EMAIL_FROM
+              value: {{ $config.email.from | quote }}
+            - name: HEPHAESTUS_EMAIL_FROM_NAME
+              value: {{ $config.email.fromName | quote }}
+            - name: HEPHAESTUS_EMAIL_REPLY_TO
+              value: {{ $config.email.replyTo | quote }}
+            - name: HEPHAESTUS_LLM_USAGE_RETENTION
+              value: {{ $config.llmUsageRetention | quote }}
+            - name: HEPHAESTUS_FEEDBACK_RETENTION
+              value: {{ $config.feedbackRetention | quote }}
+            - name: HEPHAESTUS_TEAM_WORK_KEEP_AFTER_PROJECT_END
+              value: {{ $config.teamWorkKeepAfterProjectEnd | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_RETENTION
+              value: {{ .Values.privacyJournal.retention | quote }}
+            {{- if and (not .Values.privacyJournal.backupsEnabled) .Values.postgresql.backup.enabled }}
+            {{- fail "privacyJournal.backupsEnabled cannot be false while PostgreSQL chart backups are enabled" }}
+            {{- end }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_BACKUPS_ENABLED
+              value: {{ .Values.privacyJournal.backupsEnabled | quote }}
+            {{- if $journal.bucket }}
+            {{- $credential := .Values.privacyJournal.credentialSecret | default (include "hephaestus.name" (dict "root" . "component" "journal-s3")) }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_BUCKET
+              value: {{ $journal.bucket | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_PREFIX
+              value: {{ .Values.privacyJournal.prefix | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_REGION
+              value: {{ $journal.region | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_PATH_STYLE
+              value: {{ eq $journal.uriStyle "path" | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_OBJECT_LOCK_DAYS
+              value: {{ .Values.privacyJournal.objectLockDays | quote }}
+            {{- if $journal.endpoint }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_ENDPOINT
+              value: {{ printf "https://%s:%d" $journal.endpoint (int $journal.port) | quote }}
+            {{- end }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_PRIVATE_CA
+              value: {{ ternary "/etc/hephaestus/journal-s3/ca.crt" "" (not (empty $journal.privateCa)) | quote }}
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credential | quote }}
+                  key: accessKeyId
+            - name: HEPHAESTUS_PRIVACY_JOURNAL_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credential | quote }}
+                  key: secretAccessKey
+            {{- end }}
+            - name: HEPHAESTUS_RELEASE_CHECK_ENABLED
+              value: {{ $config.releaseCheckEnabled | quote }}
+            {{- if $api }}
+            # The server reads its Pod, its ReplicaSet and that ReplicaSet's Deployment revision for release history
+            # (docs/admin/instance-admin.mdx § Update checks). Without the API, each server start is one entry.
+            - name: HEPHAESTUS_RELEASE_POD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            - name: HEPHAESTUS_COMMIT_IDENTITY_RESOLUTION_ENABLED
+              value: {{ $config.commitIdentityResolutionEnabled | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+            {{- if $sandbox.enabled }}
+            - name: sandbox-gateway
+              containerPort: {{ include "hephaestus.gatewayPort" . }}
+            {{- end }}
+            - name: management
+              containerPort: 9090
+          {{- include "hephaestus.probes" (dict "startupSeconds" $startupSeconds) | nindent 10 }}
+          {{- include "hephaestus.preStop" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+          securityContext:
+            {{- include "hephaestus.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: git-cache
+              mountPath: /data/git-repos
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.server.legalOverrides }}
+            - name: legal-overrides
+              mountPath: /etc/hephaestus/legal
+              readOnly: true
+            {{- end }}
+            {{- if and $journal.bucket $journal.privateCa }}
+            - name: journal-s3-ca
+              mountPath: /etc/hephaestus/journal-s3
+              readOnly: true
+            {{- end }}
+            {{- include "hephaestus.postgresqlCaMount" . | nindent 12 }}
+            {{- include "hephaestus.privateCaMount" . | nindent 12 }}
+      volumes:
+        # Commit ingestion mirrors and review clones: a cache that the server fills again after a restart.
+        - name: git-cache
+          emptyDir:
+            sizeLimit: {{ .Values.server.gitCache.sizeLimit }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- with .Values.server.legalOverrides }}
+        - name: legal-overrides
+          configMap:
+            name: {{ . | quote }}
+        {{- end }}
+        {{- if and $journal.bucket $journal.privateCa }}
+        - name: journal-s3-ca
+          secret:
+            secretName: {{ $journal.privateCa | quote }}
+            items:
+              - key: s3-ca.crt
+                path: ca.crt
+            defaultMode: 292 # 0444
+        {{- end }}
+        {{- include "hephaestus.postgresqlCaVolume" . | nindent 8 }}
+        {{- include "hephaestus.privateCaVolume" . | nindent 8 }}

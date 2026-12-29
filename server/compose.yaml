@@ -1,0 +1,71 @@
+# Run `vp run dev` from the repository root. It fills server/.env, starts PostgreSQL and Mailpit,
+# sets up the database roles, and starts the server and webapp. PostgreSQL uses a bind mount, so
+# `docker compose down -v` won't clear it — use `vp run dev:reset` to reset the DB.
+#
+# Authentication is Hephaestus-native (no Keycloak — ADR 0017). For local login, register a
+# GitHub OAuth app (callback http://localhost:8080/api/login/oauth2/code/github) and set
+# GITHUB_OAUTH_CLIENT_ID / GITHUB_OAUTH_CLIENT_SECRET in server/.env. See
+# docs/contributor/local-development.mdx.
+
+services:
+  postgres:
+    build:
+      context: ../docker/postgres
+    image: 'ghcr.io/hephaestus-build/postgres:dev'
+    labels:
+      org.springframework.boot.ignore: 'true'
+    environment:
+      POSTGRES_DB: hephaestus
+      # PostgreSQL reads it only when it creates the database. `vp run dev` writes a random value to
+      # server/.env on first use. The role setup uses it to connect as the local database administrator.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run `vp run dev:env` once, or set POSTGRES_PASSWORD in server/.env}
+      POSTGRES_USER: root
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    networks:
+      - app-network
+    volumes:
+      - ./postgres-data:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: the entrypoint's temporary init server listens only on the socket, then shuts down.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U root -d hephaestus']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  postgres-roles:
+    image: 'ghcr.io/hephaestus-build/postgres:dev'
+    profiles: ['database-setup']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      DATABASE_OWNER_PASSWORD: ${SPRING_LIQUIBASE_PASSWORD:-}
+      DATABASE_APP_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-}
+    entrypoint: ['sh', '/roles/database-roles.sh', '-U', 'root', '-d', 'hephaestus']
+    networks:
+      - app-network
+    volumes:
+      - ../deploy/chart/hephaestus/files:/roles:ro
+
+  # Catches every email the local server sends; nothing leaves the machine. UI on MAILPIT_UI_PORT.
+  mailpit:
+    image: axllent/mailpit:v1.31.1@sha256:98b916bd3c8d61f7633a52d3ea2f58d00620cb01ca57ab59edde68c347a95365
+    ports:
+      - '127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025'
+    networks:
+      - app-network
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+networks:
+  app-network:
+    driver: bridge

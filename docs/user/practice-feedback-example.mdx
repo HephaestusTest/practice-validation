@@ -1,0 +1,64 @@
+---
+title: See an example of practice feedback
+description: Follow a made-up pull request from a feedback card to the lines it cites and the work after the author changed it.
+page_type: tutorial
+---
+
+This page follows one piece of practice feedback from start to end.
+At the end, you know why a feedback card appears, how to trace it to the lines it is about, and what the next review says after the author changes the work.
+
+## Before you start
+
+The pull requests, the web shop, and the people in it are made up.
+You can read this page without signing in.
+The start page of Hephaestus opens the same example under **See an example of feedback**, also without signing in.
+Where your workspace reviews practices, [Get started](./getting-started) can offer the same example, under **Follow an example of feedback**.
+It reads nothing about your work and sends nothing.
+
+## Read the feedback card
+
+A feedback card appears when reviews find the same problem in two pieces of your work.
+
+1. Read the practice at the top of the card: **Include tests with the change**.
+2. Read the headline and the text below it.
+   Two pull requests fixed bugs in a web shop's cart: #28 fixed the coupon check, and #34 fixed how discounts round.
+   Neither added a test that fails without the fix, so the same bug can come back without anyone noticing.
+3. Read the next step at the end of the card: when you fix a bug, first add a test that fails because of it.
+
+<Screenshot
+  src="practice-feedback-example/card"
+  alt="A feedback card for Include tests with the change: bug fixes arrive without a test that would catch the bug again, recurring in two pull requests."
+/>
+
+## Trace it to the lines
+
+1. Go to **What the review found** on #34, "Fix rounding of discounts in the cart total".
+2. Read the problem: no test covers a discounted total.
+3. Read the lines that it cites: lines 41 to 42 of `src/cart/total.ts`, where the cart rounds the discounted total.
+4. Read its next step: add a test that takes 15% off 9.99 and expects 8.49.
+
+<Screenshot
+  src="practice-feedback-example/evidence"
+  alt="The problem on #34: no test covers a discounted total. It cites lines 41 to 42 of src/cart/total.ts and names a test to add as the next step."
+/>
+
+## See the revised work
+
+The author adds the test, and the next review of #34 runs.
+
+1. Go to **The revised work**.
+2. Read what the next review found: a test that checks the discounted total from the bug report.
+3. Read the new test that it cites: lines 58 to 60 of `test/cart/total.test.ts`.
+
+<Screenshot
+  src="practice-feedback-example/revision"
+  alt="The revised work on #34: practice met. The review cites lines 58 to 60 of test/cart/total.test.ts, a test that expects 8.49."
+/>
+
+You followed one piece of feedback from the card to its evidence and to the changed work.
+
+## Next steps
+
+- [Getting started](./getting-started) shows how to sign in and read your own first feedback.
+- [Practice profile](./practice-profile) explains your feedback cards and how to respond to them.
+- [How Hephaestus helps](./overview) describes what Hephaestus reviews and where its feedback appears.

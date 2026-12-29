@@ -1,0 +1,14 @@
+{
+	"name": "api-generator",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"generate:webapp": "openapi-ts -f webapp.config.ts",
+		"generate:extension": "openapi-ts -f extension.config.ts",
+		"generate:figma-plugin": "openapi-ts -f figma-plugin.config.ts"
+	},
+	"devDependencies": {
+		"@hey-api/openapi-ts": "0.99.0",
+		"typescript": "6.0.3"
+	}
+}

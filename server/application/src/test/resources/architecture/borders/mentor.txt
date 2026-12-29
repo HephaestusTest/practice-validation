@@ -1,0 +1,29 @@
+# debt: shrink-only
+AI agent_run database-writes x1
+Connections ConnectionLocks x1
+Connections EventAttempt x12
+Connections GitHubEventType x1
+Connections GitLabEventType x1
+Connections PayloadParsingException x1
+Connections ProviderEventHandler x7
+Connections RecordedConnections x10
+Connections SlackEventResources x3
+Practices practice_version writes x1
+Reviews problem writes x1
+Reviews problem_lineage writes x1
+Reviews result writes x1
+Reviews result_mark writes x1
+Reviews review writes x1
+Reviews review_batch writes x1
+Reviews review_item writes x1
+Reviews review_item_copied_identity writes x1
+Reviews review_schedule writes x1
+Work slack_channel_consent_event writes x1
+Work slack_message reads x2
+Work slack_message writes x1
+Work slack_monitored_channel writes x1
+Work slack_participant_consent writes x1
+Work slack_thread reads x2
+Work slack_thread writes x2
+Work team_item database-reads x4
+Work team_item_version database-reads x4

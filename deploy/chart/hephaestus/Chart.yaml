@@ -1,0 +1,14 @@
+apiVersion: v2
+name: hephaestus
+description: An open-source AI mentor for learning through real project work. Software engineering is the first supported use case. Server and sandboxes on Kubernetes, from one signed release lock.
+type: application
+# Source checkouts carry no release version. Release packaging sets the chart version from the tag,
+# and writes the image references and the release identity into the packaged values.yaml
+# (scripts/kubernetes-chart.ts), never into this file.
+version: 0.0.0-source
+# The chart's technical Kubernetes floor. The support
+# statement is docs/admin/helm-chart.mdx § Supported clusters.
+kubeVersion: ">=1.35.0-0"
+home: https://github.com/hephaestus-build/Hephaestus
+sources:
+  - https://github.com/hephaestus-build/Hephaestus

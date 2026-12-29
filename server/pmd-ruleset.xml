@@ -1,0 +1,102 @@
+<?xml version="1.0"?>
+<ruleset name="Hephaestus PMD Rules"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+    <description>Project PMD rules.</description>
+
+    <!-- A rule an enabled Error Prone check already enforces at compile time is not repeated here. -->
+
+    <!-- Best practices -->
+
+    <rule ref="category/java/bestpractices.xml/AvoidReassigningParameters"/>
+    <rule ref="category/java/bestpractices.xml/DefaultLabelNotLastInSwitch"/>
+    <rule ref="category/java/bestpractices.xml/PreserveStackTrace"/>
+    <rule ref="category/java/bestpractices.xml/NonExhaustiveSwitch"/>
+    <rule ref="category/java/bestpractices.xml/UseCollectionIsEmpty"/>
+
+    <rule name="ParameterizedLogMessage" language="java"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="Use SLF4J placeholders for values in a log message.">
+        <description>Keep runtime values out of concatenated classic and fluent log messages.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[@MethodName = ('trace', 'debug', 'info', 'warn', 'error', 'log', 'setMessage')]
+                      [*[1][pmd-java:typeIs('org.slf4j.Logger') or pmd-java:typeIs('org.slf4j.spi.LoggingEventBuilder')]]
+                      /ArgumentList/*[
+                        (position() = 1 and not(pmd-java:typeIs('org.slf4j.Marker')))
+                        or (position() = 2 and ../*[1][pmd-java:typeIs('org.slf4j.Marker')])
+                      ]/descendant-or-self::InfixExpression
+                      [@Operator = '+' and pmd-java:typeIs('java.lang.String') and @CompileTimeConstant = false()]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <rule name="NoPersonalLogArgument" language="java"
+          class="net.sourceforge.pmd.lang.rule.xpath.XPathRule"
+          message="Log an ID instead of a login, email address, or workspace slug.">
+        <description>Inspect known personal-data getters and argument names on typed SLF4J logger and builder calls.</description>
+        <priority>2</priority>
+        <properties>
+            <property name="xpath">
+                <value><![CDATA[
+                    //MethodCall[@MethodName = ('trace', 'debug', 'info', 'warn', 'error', 'log', 'setMessage', 'addArgument', 'addKeyValue')]
+                      [*[1][pmd-java:typeIs('org.slf4j.Logger') or pmd-java:typeIs('org.slf4j.spi.LoggingEventBuilder')]]
+                      /ArgumentList/descendant::*[self::MethodCall or self::VariableAccess][pmd-java:typeIs('java.lang.String') or self::MethodCall[@MethodName = 'getCurrentUserLogin']][
+                        self::MethodCall[
+                          matches(@MethodName, '(login|username|email|workspaceslug|scopeslug)$', 'i')
+
+                        ]
+                        or self::MethodCall[@MethodName = 'slug'][*[1][pmd-java:typeIs('de.tum.cit.aet.hephaestus.work.spi.SyncTargetProvider.SyncSession') or pmd-java:typeIs('de.tum.cit.aet.hephaestus.workspaces.context.WorkspaceContext')]]
+                        or self::VariableAccess[
+                          matches(@Name, '(^login$|^username$|^email$|Login$|Username$|Email$|WorkspaceSlug$|ScopeSlug$|^slug$|^safeSlug$|^oldSlug$|^newSlug$)', 'i')
+                        ]
+                      ]
+                ]]></value>
+            </property>
+        </properties>
+    </rule>
+
+    <!-- Error prone -->
+
+    <rule ref="category/java/errorprone.xml/AvoidMultipleUnaryOperators"/>
+    <rule ref="category/java/errorprone.xml/BrokenNullCheck"/>
+    <rule ref="category/java/errorprone.xml/UnusedReturnValue"/>
+    <rule ref="category/java/errorprone.xml/ClassCastExceptionWithToArray"/>
+    <rule ref="category/java/errorprone.xml/DontUseFloatTypeForLoopIndices"/>
+    <rule ref="category/java/errorprone.xml/JumbledIncrementer"/>
+    <rule ref="category/java/errorprone.xml/MisplacedNullCheck"/>
+    <rule ref="category/java/errorprone.xml/UnconditionalIfStatement"/>
+    <rule ref="category/java/errorprone.xml/UnnecessaryConversionTemporary"/>
+    <!-- A swallowed exception needs its reason in the catch: name it `ignored` or `expected`, or say why. -->
+    <rule ref="category/java/errorprone.xml/EmptyCatchBlock">
+        <properties>
+            <property name="allowCommentedBlocks" value="true"/>
+        </properties>
+    </rule>
+    <!-- A debt marker is a promise with no owner. Fix it, or record the work in an issue. -->
+    <rule ref="category/java/documentation.xml/CommentContent">
+        <properties>
+            <property name="forbiddenRegex" value="\b(TODO|FIXME|HACK|XXX)\b"/>
+        </properties>
+    </rule>
+
+    <!-- Design -->
+    <!--
+        SimplifyBooleanReturns is omitted because it rewrites readable guard clauses into compound
+        expressions. Re-evaluate if its scope narrows to redundant if/else returns.
+    -->
+    <rule ref="category/java/design.xml/UselessOverridingMethod"/>
+
+    <!-- Code style -->
+
+    <rule ref="category/java/codestyle.xml/UnnecessaryImport"/>
+    <rule ref="category/java/codestyle.xml/ExtendsObject"/>
+    <rule ref="category/java/codestyle.xml/UnnecessaryReturn"/>
+    <rule ref="category/java/codestyle.xml/EmptyControlStatement"/>
+
+</ruleset>

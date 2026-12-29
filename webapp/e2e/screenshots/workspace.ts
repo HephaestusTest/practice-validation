@@ -1,0 +1,697 @@
+/**
+ * The synthetic workspace that the user-guide screenshots show. Every person, repository and piece of
+ * work here is invented; the practice and group names come from the shipped catalog, so the screens
+ * show what a new workspace adopts.
+ */
+import { HttpResponse, http } from "msw";
+
+import type {
+	ConnectionSyncStatus,
+	ConsentStatus,
+	Conversation,
+	CurrentUserView,
+	CursorPageDtoConversationEntry,
+	FeatureFlags,
+	IntegrationCatalogEntry,
+	ItemRef,
+	ModelAssignment,
+	OffsetPageDtoReviewFeedback,
+	PracticeGroupStanding,
+	PracticePageFeedback,
+	PracticeProfileOverview,
+	PracticeProposal,
+	PracticeStanding,
+	PracticeStandingResult,
+	ReviewedPractice,
+	Workspace,
+	WorkspaceMembership,
+	WorkspaceOnboarding,
+} from "@/api/types.gen";
+import { entry } from "@/areas/mentor/conversation/fixtures";
+import {
+	catalogGroup,
+	catalogPractice,
+	catalogPracticeDefinition,
+} from "@/areas/practices/admin/catalog/fixtures";
+import { releaseProposal } from "@/areas/practices/admin/practices/fixtures";
+import { buildFeedbackModeFixture } from "@/areas/practices/admin/practices/practice-feedback-mode/fixtures";
+import type { Wire } from "@/lib/dates";
+import { currentUser } from "@/mocks/fixtures/auth";
+import { workspaceOnboarding } from "@/mocks/fixtures/onboarding";
+import { catalogOrigin, mockPracticeDefinitionOptions } from "@/mocks/fixtures/practice";
+import { ownMembership, workspaceListItem } from "@/mocks/fixtures/workspaces";
+
+/** Every screen is captured at this moment, so relative times read the same in every run. */
+export const NOW = new Date("2026-10-20T09:30:00Z");
+const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
+
+export const WORKSPACE = "orbit";
+const REPOSITORY = "orbit-labs/telemetry-service";
+
+// The shared fixture's avatar is a real person's picture.
+const { avatarUrl: _realAvatar, ...sharedUser } = currentUser;
+const reader: CurrentUserView = {
+	...sharedUser,
+	id: 7,
+	username: "alex-rivera",
+	displayName: "Alex Rivera",
+	primaryEmail: "alex@example.com",
+	profileUrl: "https://github.com/alex-rivera",
+	appRole: "USER",
+	roles: ["ROLE_USER"],
+	gitProviderId: "1001",
+	linkedProviders: [{ type: "GITHUB", serverUrl: "https://github.com" }],
+};
+
+function pullRequest(number: number, title: string): Wire<ItemRef> {
+	return {
+		container: REPOSITORY,
+		id: `pr-${number}`,
+		kind: "scm.pull_request",
+		label: `#${number}`,
+		provider: "GITHUB",
+		title,
+		url: `https://github.com/${REPOSITORY}/pull/${number}`,
+	};
+}
+
+const retries = pullRequest(214, "Retry the ingest client with backoff");
+const paging = pullRequest(219, "Page the dashboard query");
+const metrics = pullRequest(223, "Export queue depth as a metric");
+const cache = pullRequest(226, "Expire cached tenant lookups");
+
+function result(
+	item: Wire<ItemRef>,
+	outcome: PracticeStandingResult["outcome"],
+	title: string,
+	deliveredFeedback: string | null = null,
+): Wire<PracticeStandingResult> {
+	return {
+		deliveredFeedback,
+		item,
+		origin: "EVENT",
+		outcome,
+		resultId: `${item.id}-${title}`,
+		severity: outcome === "NOT_MET" ? "MINOR" : null,
+		title,
+	};
+}
+
+interface Group {
+	slug: string;
+	name: string;
+	icon: string;
+	color: string;
+	standing: PracticeGroupStanding["standing"];
+	practices: {
+		slug: string;
+		name: string;
+		standing: PracticeStanding["standing"];
+		results: Wire<PracticeStandingResult>[];
+	}[];
+}
+
+const groups: Group[] = [
+	{
+		slug: "review-ready-work",
+		name: "Packaging work for review",
+		icon: "Package",
+		color: "sky",
+		standing: "MIXED",
+		practices: [
+			{
+				slug: "describe-what-and-why",
+				standing: "STRENGTH",
+				name: "Describe what changed and why",
+				results: [
+					result(retries, "MET", "The description names the failure that the retries fix."),
+					result(paging, "MET", "The description explains why the query needs pages."),
+				],
+			},
+			{
+				slug: "states-how-to-verify-the-change",
+				standing: "DEVELOPING",
+				name: "State how to verify the change",
+				results: [
+					result(paging, "NOT_MET", "The description does not say how to check the paging."),
+					result(
+						metrics,
+						"NOT_MET",
+						"The description does not say how to see the new metric.",
+						"Add the query that shows the queue depth, so a reviewer can check the metric.",
+					),
+				],
+			},
+		],
+	},
+	{
+		slug: "acting-on-review-feedback",
+		name: "Acting on review feedback",
+		icon: "MessageSquareReply",
+		color: "cyan",
+		standing: "STRENGTH",
+		practices: [
+			{
+				slug: "engaging-with-inline-review-comments",
+				standing: "STRENGTH",
+				name: "Respond to each review comment",
+				results: [
+					result(retries, "MET", "Each review comment has a reply or a follow-up commit."),
+					result(paging, "MET", "The open question about page size has an answer."),
+				],
+			},
+		],
+	},
+	{
+		slug: "testing-discipline",
+		name: "Testing your changes",
+		icon: "TestTube",
+		color: "amber",
+		standing: "DEVELOPING",
+		practices: [
+			{
+				slug: "ships-tests-with-the-change",
+				standing: "MIXED",
+				name: "Include tests with the change",
+				results: [
+					result(
+						retries,
+						"NOT_MET",
+						"The retry delay has no test.",
+						"Add a test that checks the delay doubles after each failed attempt.",
+					),
+					result(paging, "MET", "A test covers the last, partial page."),
+					result(cache, "NOT_MET", "The cache expiry has no test."),
+				],
+			},
+		],
+	},
+];
+
+const practiceStandings: Wire<PracticeStanding>[] = groups.flatMap((group) =>
+	group.practices.map((practice) => ({
+		basis: "CURRENT_REVIEWS",
+		direction: null,
+		doesNotApplyOnly: false,
+		groupName: group.name,
+		groupSlug: group.slug,
+		name: practice.name,
+		slug: practice.slug,
+		standing: practice.standing,
+		strengths: practice.results.filter((observed) => observed.outcome === "MET"),
+		toWorkOn: practice.results.filter((observed) => observed.outcome === "NOT_MET"),
+		trendSupport: null,
+		whatGoodLooksLike: null,
+		whyItMatters: null,
+	})),
+);
+
+const groupStandings: Wire<PracticeGroupStanding>[] = groups.map((group) => ({
+	basis: "CURRENT_REVIEWS",
+	direction: null,
+	feedbackSince: daysAgo(21),
+	feedbackSpanDays: 21,
+	groupColor: group.color,
+	groupDescription: null,
+	groupIcon: group.icon,
+	groupName: group.name,
+	groupSlug: group.slug,
+	guidance: null,
+	guidanceSource: null,
+	results: group.practices.flatMap((practice) => practice.results),
+	sources: [{ count: 4, itemKind: "scm.pull_request" }],
+	standing: group.standing,
+	trendSupport: null,
+}));
+
+const reviewedPractices: Wire<ReviewedPractice>[] = groups.flatMap((group) =>
+	group.practices.map((practice) => ({
+		group: { color: group.color, icon: group.icon, name: group.name, slug: group.slug },
+		name: practice.name,
+		slug: practice.slug,
+		whatGoodLooksLike: null,
+		whyItMatters: null,
+	})),
+);
+
+const overview: Wire<PracticeProfileOverview> = {
+	activeReview: null,
+	finishedWithoutObservations: null,
+	reviewReadiness: {
+		blocker: null,
+		events: ["scm.pull_request.opened", "scm.pull_request.ready"],
+	},
+	changes: [
+		{
+			at: daysAgo(1),
+			evidence: [metrics],
+			feedbackId: "feedback-verify",
+			groupName: "Packaging work for review",
+			groupSlug: "review-ready-work",
+			practiceName: "State how to verify the change",
+			practiceSlug: "states-how-to-verify-the-change",
+			type: "FEEDBACK_NEW",
+		},
+	],
+	latestReview: {
+		feedbackAfterReview: null,
+		at: daysAgo(1),
+		item: metrics,
+		reviewId: "review-223",
+		status: "COMPLETE",
+		progress: null,
+	},
+	reviewedItems: [retries, paging, metrics, cache],
+	window: { since: daysAgo(28), until: NOW.toISOString() },
+};
+
+interface Evidence {
+	item: Wire<ItemRef>;
+	summary: string;
+	daysAgo: number;
+}
+
+/** Open feedback on a pattern: the server raises one only after it recurs, so it cites two pieces of work. */
+function feedback(
+	id: string,
+	practice: { slug: string; name: string; group: Group },
+	text: { headline: string; body: string; nextStep: string },
+	evidence: [Evidence, Evidence],
+): Wire<PracticePageFeedback> {
+	return {
+		body: text.body,
+		// The product resolves a card after three clean pieces of work in a row.
+		cleanNeeded: 3,
+		cleanWork: [],
+		closedAt: null,
+		closedBy: null,
+		evidence: evidence.map((piece, index) => ({
+			item: piece.item,
+			recordedAt: daysAgo(piece.daysAgo),
+			resultId: `${id}-result-${index}`,
+			reviewId: `${id}-review-${index}`,
+			summary: piece.summary,
+		})),
+		groupName: practice.group.name,
+		groupSlug: practice.group.slug,
+		headline: text.headline,
+		id,
+		kind: "FEEDBACK",
+		nextStep: text.nextStep,
+		practiceName: practice.name,
+		practiceSlug: practice.slug,
+		// Raised once the pattern recurs: after the review of the second piece of work, never with it.
+		preparedAt: new Date(Date.parse(daysAgo(evidence[1].daysAgo)) + 12 * 60_000).toISOString(),
+		readAt: null,
+		response: null,
+		unverifiedHistory: false,
+		copy: { state: "POSTED", deadline: null, removable: true },
+		whatGoodLooksLike: null,
+		whyItMatters: null,
+		withdrawn: false,
+	};
+}
+
+const [packaging, , testing] = groups;
+const practiceFeedback: Wire<PracticePageFeedback>[] =
+	packaging === undefined || testing === undefined
+		? []
+		: [
+				feedback(
+					"feedback-verify",
+					{
+						slug: "states-how-to-verify-the-change",
+						name: "State how to verify the change",
+						group: packaging,
+					},
+					{
+						headline: "Reviewers cannot see how to check your change",
+						body: "Your last two pull requests say what changed, but neither says how a reviewer can see that it works.",
+						nextStep:
+							"Add a short “How to verify” section with the command or the screen that shows the result.",
+					},
+					[
+						{
+							item: paging,
+							summary: "The description does not say how to check the paging.",
+							daysAgo: 4,
+						},
+						{
+							item: metrics,
+							summary: "The description does not say how to see the new metric.",
+							daysAgo: 1,
+						},
+					],
+				),
+				feedback(
+					"feedback-tests",
+					{
+						slug: "ships-tests-with-the-change",
+						name: "Include tests with the change",
+						group: testing,
+					},
+					{
+						headline: "New behavior arrives without a test",
+						body: "The retry delay in #214 and the cache expiry in #226 change how the service behaves, and no test pins either down.",
+						nextStep:
+							"Add a test for each new timing rule, such as a check that the retry delay doubles.",
+					},
+					[
+						{ item: retries, summary: "The retry delay has no test.", daysAgo: 9 },
+						{ item: cache, summary: "The cache expiry has no test.", daysAgo: 6 },
+					],
+				),
+			];
+
+const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
+
+const entries: CursorPageDtoConversationEntry = {
+	content: [
+		entry({
+			id: "entry-1",
+			seq: 1,
+			kind: "USER",
+			text: "Why did I get feedback about how to verify #223?",
+			createdAt: minutesAgo(4),
+		}),
+		entry({
+			id: "entry-2",
+			seq: 2,
+			kind: "ANSWER",
+			turnStatus: "DONE",
+			text: [
+				"The description of #223 says what the new queue-depth metric is, but not how to see it.",
+				"Your earlier pull request #219 had the same gap, so the review raised it as a pattern.",
+				"",
+				"Next time, add a short **How to verify** section, for example:",
+				"",
+				"- Run the ingest load test.",
+				"- Open the *Queue* dashboard and check that `queue_depth` rises and falls.",
+			].join("\n"),
+			createdAt: minutesAgo(3),
+		}),
+	],
+};
+
+const conversation: Conversation = {
+	activeTurns: [],
+	id: entries.content[0]?.conversationId,
+	lastAnswerAt: minutesAgo(3),
+	lastReadAt: minutesAgo(3),
+	latestSeq: 2,
+	scopeEpoch: 0,
+	threads: [],
+};
+
+const workspace = workspaceListItem(WORKSPACE, {
+	accountLogin: "orbit-labs",
+	createdAt: new Date(daysAgo(120)),
+	displayName: "Orbit Labs",
+	practicesEnabled: true,
+	workspaceAddress: `https://hephaestus.example/w/${WORKSPACE}`,
+});
+
+const membership = (role: WorkspaceMembership["role"]) =>
+	ownMembership(role, {
+		account: {
+			id: "7",
+			status: "ACTIVE",
+			displayName: "Alex Rivera",
+			identities: [{ provider: "GITHUB", login: "alex-rivera", displayName: "Alex Rivera" }],
+		},
+		joinedAt: daysAgo(120),
+	});
+
+export const onboarding: WorkspaceOnboarding = {
+	...workspaceOnboarding("Orbit Labs"),
+	aiChoice: "IN_HOUSE_ONLY",
+	aiOptions: [
+		{
+			choice: "IN_HOUSE_ONLY",
+			practiceReviewsReady: true,
+			conversationReady: true,
+			models: [{ name: "Orbit Local", dataHandlingTier: "IN_HOUSE" }],
+		},
+		{
+			choice: "CLOUD",
+			practiceReviewsReady: true,
+			conversationReady: true,
+			models: [{ name: "Orbit Cloud", dataHandlingTier: "CLOUD" }],
+		},
+	],
+	enabled: true,
+	// A returning reader, who hid Get started, so no button or line covers or moves a page.
+	getStartedHidden: true,
+};
+
+const consent: ConsentStatus = {
+	completed: true,
+	noticeVersion: "2026-10-04",
+	participateInResearch: false,
+};
+const features: FeatureFlags = {
+	PAGE_EXPERIENCE_METRICS: false,
+	PAGE_TOOLS: false,
+};
+
+const workspaceDetail: Wire<Workspace> = {
+	accountLogin: "orbit-labs",
+	createdAt: daysAgo(120),
+	displayName: "Orbit Labs",
+	id: 1,
+	practiceReviewEventEnabled: true,
+	practiceReviewRequestEnabled: true,
+	teamMentorEnabled: false,
+	practicesEnabled: true,
+	providerType: "GITHUB",
+	publicActivityEnabled: false,
+	status: "ACTIVE",
+	updatedAt: daysAgo(2),
+	workspaceAddress: `https://hephaestus.example/w/${WORKSPACE}`,
+	workspaceSlug: WORKSPACE,
+};
+
+const integrations: IntegrationCatalogEntry[] = [
+	{
+		nextAction: "SYNC",
+		managedAtProvider: true,
+		credentialsStored: false,
+		connectionId: 1,
+		connectionState: "ACTIVE",
+		displayName: "GitHub",
+		kind: "GITHUB",
+	},
+	{
+		nextAction: "CONNECT",
+		managedAtProvider: false,
+		credentialsStored: false,
+		displayName: "Slack",
+		kind: "SLACK",
+	},
+	{
+		nextAction: "CONNECT",
+		managedAtProvider: false,
+		credentialsStored: false,
+		displayName: "Outline",
+		kind: "OUTLINE",
+	},
+];
+
+const githubSync: Wire<ConnectionSyncStatus> = {
+	connectionId: 1,
+	connectionState: "ACTIVE",
+	kind: "GITHUB",
+	health: "HEALTHY",
+	resourceCounts: { total: 12, errored: 0, pending: 0, stale: 0 },
+	backfillSupported: true,
+	freshness: "FRESH",
+	lastSuccessfulSyncAt: new Date(NOW.getTime() - 4 * 60_000).toISOString(),
+	lastEventProcessedAt: new Date(NOW.getTime() - 60_000).toISOString(),
+};
+
+const agents: ModelAssignment[] = [
+	{
+		dataHandlingTier: "IN_HOUSE",
+		enabled: true,
+		purpose: "PRACTICE_REVIEW",
+		ready: true,
+		servedTiers: ["IN_HOUSE"],
+		workspaceModelId: 1,
+	},
+	{
+		dataHandlingTier: "IN_HOUSE",
+		enabled: true,
+		purpose: "CONVERSATION",
+		ready: true,
+		servedTiers: ["IN_HOUSE"],
+		workspaceModelId: 1,
+	},
+];
+
+/** The workspace default is Automatic with Post on the work on; one group turns feedback off. */
+const feedbackModes = buildFeedbackModeFixture({
+	workspaceDefault: "AUTOMATIC",
+	groups: groups.map((group) => ({
+		slug: group.slug,
+		name: group.name,
+		...(group.slug === "acting-on-review-feedback" ? { override: "OFF" as const } : {}),
+		practices: group.practices.map((practice) => ({ name: practice.name })),
+	})),
+});
+
+const catalog = {
+	groups: groups.map(({ slug, name }, position) =>
+		catalogGroup({ slug, name, position, description: null, icon: null, color: null }),
+	),
+	practices: groups.flatMap((group) =>
+		group.practices.map(({ slug, name }, position) =>
+			catalogPractice({
+				slug,
+				groupSlug: group.slug,
+				position,
+				definition: catalogPracticeDefinition({ name }),
+			}),
+		),
+	),
+};
+
+const setupPractices = feedbackModes.practices.map((practice) => {
+	const catalogEntry = catalog.practices.find(
+		(item) => item.definition.name === practice.currentVersion.name,
+	);
+	if (!catalogEntry) {
+		throw new Error(`Missing catalog entry for ${practice.slug}`);
+	}
+	return {
+		...practice,
+		catalogOrigin: catalogOrigin(
+			catalogEntry.slug,
+			catalogEntry.slug === "describe-what-and-why" ? "UPDATE_WAITING" : "FROM_HEPHAESTUS",
+		),
+	};
+});
+const description = setupPractices.find(
+	(practice) => practice.catalogOrigin.state === "UPDATE_WAITING",
+);
+if (!description || description.currentVersion.name === null) {
+	throw new Error("Missing practice with a catalog update");
+}
+const base = catalogPracticeDefinition({
+	name: description.currentVersion.name,
+	criteria: "Explain why the change is needed.",
+});
+const update = releaseProposal({
+	practiceSlug: description.slug,
+	currentVersionId: description.currentVersion.id,
+	base,
+	current: { ...base, criteria: "Explain why the change is needed and link the issue." },
+	offered: { ...base, criteria: "Describe the change and explain why it is needed." },
+	fields: [
+		{
+			field: "CRITERIA",
+			changedLocally: true,
+			offeredChanged: true,
+			conflict: true,
+			suggestion: "CURRENT",
+		},
+	],
+});
+
+const draft: PracticeProposal = {
+	etag: '"draft"',
+	slug: "scope-one-reviewable-change",
+	kind: "scm.pull_request",
+	state: "DRAFT",
+	definition: catalogPracticeDefinition({
+		name: "Keep the change reviewable",
+		criteria: "Keep the pull request focused on one change.",
+	}),
+	versionId: "505",
+	expectedVersionId: "505",
+	versionNumber: 1,
+	trialState: "NOT_TRIED",
+};
+
+const noReviewFeedback: Wire<OffsetPageDtoReviewFeedback> = {
+	content: [],
+	page: 0,
+	size: 20,
+	totalElements: 0,
+	totalPages: 0,
+};
+
+const ws = `*/workspaces/${WORKSPACE}`;
+
+/** The API answers that the user-guide screens need, for a reader with this workspace role. */
+export const handlers = (role: WorkspaceMembership["role"], instanceAdmin = false) => [
+	http.get("*/user", () =>
+		HttpResponse.json(
+			instanceAdmin
+				? { ...reader, appRole: "APP_ADMIN", roles: ["ROLE_USER", "ROLE_ADMIN"] }
+				: reader,
+		),
+	),
+	http.get("*/admin/product-feedback", () =>
+		HttpResponse.json({ content: [], page: 0, size: 1, totalElements: 0, totalPages: 0 }),
+	),
+	http.get("*/admin/settings/silent-mode", () =>
+		HttpResponse.json({ engaged: false, etag: '"1"' }),
+	),
+	http.get("*/admin/practice-catalog", () => HttpResponse.json(catalog)),
+	http.get("*/admin/practice-catalog/definition-options", () =>
+		HttpResponse.json(mockPracticeDefinitionOptions),
+	),
+	http.get(`${ws}/practices/definition-options`, () =>
+		HttpResponse.json(mockPracticeDefinitionOptions),
+	),
+	http.get(`${ws}/practice-drafts/proposals`, () => HttpResponse.json([draft])),
+	http.get(`${ws}/practices/releases`, () => HttpResponse.json([update])),
+	http.get("*/user/consent", () => HttpResponse.json(consent)),
+	http.get("*/user/features", () => HttpResponse.json(features)),
+	// Never restored: no banner shows.
+	http.get("*/user/restore-notice", () => new HttpResponse(null, { status: 204 })),
+	http.get("*/workspaces", () => HttpResponse.json([workspace])),
+	http.get(ws, () => HttpResponse.json(workspaceDetail)),
+	http.get(`${ws}/connections/catalog`, () => HttpResponse.json(integrations)),
+	http.get(`${ws}/connections/1/sync`, () => HttpResponse.json(githubSync)),
+	http.get(`${ws}/failed-events`, () => HttpResponse.json({ content: [] })),
+	http.get(`${ws}/model-assignments`, () => HttpResponse.json(agents)),
+	http.get(`${ws}/practices`, () => HttpResponse.json(setupPractices)),
+	http.get(`${ws}/practice-groups`, () => HttpResponse.json(feedbackModes.groups)),
+	http.get(`${ws}/practice-settings`, () => HttpResponse.json(feedbackModes.practiceSettings)),
+	http.get(`${ws}/feedback-settings`, () => HttpResponse.json(feedbackModes.feedbackSettings)),
+	http.get(`${ws}/practices/feedback-modes`, () => HttpResponse.json(feedbackModes.rollup)),
+	http.get(`${ws}/practices/reviews/feedback`, () => HttpResponse.json(noReviewFeedback)),
+	http.get(`${ws}/practices/reviews/tab-counts`, () =>
+		HttpResponse.json({
+			reviews: 0,
+			results: 0,
+			problems: 0,
+			feedback: noReviewFeedback.totalElements,
+		}),
+	),
+	http.get(`${ws}/members/me`, () => HttpResponse.json(membership(role))),
+	http.get(`${ws}/onboarding/me`, () => HttpResponse.json(onboarding)),
+	http.get(`${ws}/setup`, () => HttpResponse.json(role === "ADMIN" ? { open: false } : {})),
+	http.get(`${ws}/practices/reviewed`, () => HttpResponse.json(reviewedPractices)),
+	http.get(`${ws}/practices/standings`, () => HttpResponse.json(practiceStandings)),
+	http.get(`${ws}/practice-groups/standings`, () => HttpResponse.json(groupStandings)),
+	http.get(`${ws}/practice-profile/overview`, () => HttpResponse.json(overview)),
+	http.get(`${ws}/practices/feedback/practice-page`, () => HttpResponse.json(practiceFeedback)),
+	// Every conversation read names the scope it answered in.
+	http.get(`${ws}/conversation`, () =>
+		HttpResponse.json(conversation, { headers: { "X-Conversation-Scope-Epoch": "0" } }),
+	),
+	http.get(`${ws}/conversation/entries`, () =>
+		HttpResponse.json(entries, { headers: { "X-Conversation-Scope-Epoch": "0" } }),
+	),
+	// An open stream with no events: each screen shows one moment. The long retry keeps the browser
+	// from reconnecting, and from showing that live updates paused, while it captures.
+	http.get(
+		`${ws}/conversation/events`,
+		() =>
+			new HttpResponse("retry: 3600000\n\n", {
+				headers: { "Content-Type": "text/event-stream" },
+			}),
+	),
+];

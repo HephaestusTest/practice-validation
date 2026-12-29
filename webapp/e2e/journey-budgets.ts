@@ -1,0 +1,63 @@
+import type { JourneyCost } from "./journey-cost.ts";
+
+/**
+ * What each journey costs today. Lower a number when a change saves it; raise one only as a decision
+ * the review of that change can see. `rounds` tracks the wall-clock cost of a cold load: each round is
+ * a network round trip the reader waits for before the page shows its content.
+ */
+export const budgets = {
+	practiceProfile: {
+		reads: [
+			"GET /user",
+			"GET /user/features",
+			"GET /user/restore-notice",
+			"GET /w/conversation",
+			"GET /w/members/me",
+			"GET /w/onboarding/me",
+			"GET /w/practice-groups/standings",
+			"GET /w/practice-profile/overview",
+			"GET /w/practices/feedback/practice-page",
+			"GET /w/practices/reviewed",
+			"GET /w/practices/standings",
+			"GET /workspaces",
+		],
+		rounds: 4,
+		moved: ["page"],
+	},
+	askHephaestus: {
+		reads: [
+			"GET /user",
+			"GET /user/features",
+			"GET /user/restore-notice",
+			"GET /w/conversation",
+			"GET /w/conversation/entries",
+			"GET /w/members/me",
+			"GET /w/onboarding/me",
+			"GET /workspaces",
+		],
+		rounds: 4,
+		moved: ["page"],
+	},
+	feedbackList: {
+		reads: [
+			"GET /user",
+			"GET /user/features",
+			"GET /user/restore-notice",
+			"GET /w/connections/catalog",
+			"GET /w/members/me",
+			"GET /w/onboarding/me",
+			"GET /w/practice-groups",
+			"GET /w/practices",
+			"GET /w/practices/reviews/feedback?size=25&page=0",
+			"GET /w/practices/reviews/tab-counts",
+			"GET /workspaces",
+		],
+		rounds: 4,
+		moved: ["other", "sidebar"],
+	},
+	profileToAsk: {
+		reads: ["GET /w/conversation/entries"],
+		rounds: 1,
+		moved: [],
+	},
+} satisfies Record<string, JourneyCost>;

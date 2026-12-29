@@ -1,0 +1,1703 @@
+{
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"title": "Hephaestus chart values",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["release", "images", "host", "trustedProxies", "secret"],
+	"definitions": {
+		"webhookStreamName": {
+			"type": "string",
+			"enum": ["github", "gitlab", "slack", "outline"]
+		},
+		"databasePool": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["maximumPoolSize", "minimumIdle"],
+			"properties": {
+				"maximumPoolSize": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 400
+				},
+				"minimumIdle": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 400
+				}
+			}
+		},
+		"image": {
+			"description": "An index digest from the verified release lock. Tags are refused.",
+			"type": "string",
+			"pattern": "^(?:ghcr\\.io|docker\\.io)/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$"
+		},
+		"quantity": {
+			"description": "Positive memory or storage as a Kubernetes Quantity, such as Mi or Gi.",
+			"type": "string",
+			"pattern": "^(?:[1-9][0-9]*(?:\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)(?:m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"
+		},
+		"duration": {
+			"type": "string",
+			"pattern": "^[0-9]+(?:ms|s|m|h|d)$",
+			"description": "Time parsed by Spring Boot Duration. Use a nonnegative integer followed by ms, s, m, h or d; d is 24 hours."
+		},
+		"dataSize": {
+			"type": "string",
+			"pattern": "^[0-9]+(?:B|KB|MB|GB|TB)$",
+			"description": "Bytes parsed by Spring DataSize. Use an integer with B, KB, MB, GB or TB. These suffixes use powers of 1024; 1GB is 1073741824 bytes."
+		},
+		"text": {
+			"type": "string",
+			"maxLength": 2048
+		},
+		"stringList": {
+			"type": "array",
+			"items": {
+				"type": "string",
+				"maxLength": 2048,
+				"pattern": "^[^,]+$"
+			}
+		},
+		"name": {
+			"type": "string",
+			"pattern": "^(?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)?$"
+		},
+		"labels": {
+			"type": "object",
+			"maxProperties": 8,
+			"additionalProperties": {
+				"type": "string",
+				"maxLength": 63
+			}
+		},
+		"cidr": {
+			"type": "string",
+			"pattern": "^(?:|[0-9]{1,3}(?:\\.[0-9]{1,3}){3}/[0-9]{1,2}|[0-9a-fA-F:]+/[0-9]{1,3})$"
+		},
+		"privateCidr": {
+			"description": "A range inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. It cannot include the link-local metadata range.",
+			"type": "string",
+			"pattern": "^(?:10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}/(?:[89]|[12][0-9]|3[0-2])|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9]{1,3}\\.[0-9]{1,3}/(?:1[2-9]|2[0-9]|3[0-2])|192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}/(?:1[6-9]|2[0-9]|3[0-2])|100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}/(?:1[0-9]|2[0-9]|3[0-2])|[fF][cdCD][0-9a-fA-F]{2}:[0-9a-fA-F:]*/(?:[7-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$"
+		},
+		"port": {
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 65535
+		},
+		"requiredName": {
+			"type": "string",
+			"pattern": "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$"
+		},
+		"peer": {
+			"description": "Pods with these labels in this namespace. An empty namespace admits no peer; the templates refuse a namespace without labels.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["namespace", "podLabels"],
+			"properties": {
+				"namespace": {
+					"$ref": "#/definitions/name"
+				},
+				"podLabels": {
+					"$ref": "#/definitions/labels"
+				}
+			}
+		},
+		"requiredPeer": {
+			"description": "Exactly these pods. A namespace alone would admit every pod in it.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["namespace", "podLabels"],
+			"properties": {
+				"namespace": {
+					"$ref": "#/definitions/requiredName"
+				},
+				"podLabels": {
+					"type": "object",
+					"minProperties": 1,
+					"maxProperties": 8,
+					"additionalProperties": {
+						"type": "string",
+						"maxLength": 63
+					}
+				}
+			}
+		},
+		"resourceSet": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["cpu", "memory", "ephemeral-storage"],
+			"properties": {
+				"cpu": {
+					"$ref": "#/definitions/cpuQuantity"
+				},
+				"memory": {
+					"$ref": "#/definitions/quantity"
+				},
+				"ephemeral-storage": {
+					"$ref": "#/definitions/quantity"
+				}
+			}
+		},
+		"resources": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["requests", "limits"],
+			"properties": {
+				"requests": {
+					"$ref": "#/definitions/resourceSet"
+				},
+				"limits": {
+					"$ref": "#/definitions/resourceSet"
+				}
+			}
+		},
+		"sandboxTemplate": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["resources"],
+			"properties": {
+				"resources": {
+					"$ref": "#/definitions/resources"
+				}
+			}
+		},
+		"sandboxQuota": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["enabled"],
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				}
+			}
+		},
+		"cache": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["sizeLimit", "snapshotLimit"],
+			"properties": {
+				"sizeLimit": {
+					"description": "This role's Git cache volume, in whole Mi or Gi. Kubernetes reads this quantity as written. The chart keeps one snapshotLimit of it for each review and each conversation load that the server runs at once, and gives the application the rest as its eviction budget. Everything on the volume counts against that budget: above 80 % of it, the server deletes the Git mirrors that it used least recently. The chart refuses a volume that leaves less than 1Gi for the mirrors.",
+					"type": "string",
+					"pattern": "^[1-9][0-9]*(?:Mi|Gi)$"
+				},
+				"snapshotLimit": {
+					"description": "The most disk that one snapshot may use, in whole Mi or Gi: a checkout with its history for a review, a conversation's context load, or a scan. A larger repository is refused whole, not captured in part.",
+					"type": "string",
+					"pattern": "^[1-9][0-9]*(?:Mi|Gi)$"
+				}
+			}
+		},
+		"volume": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["size", "storageClassName"],
+			"properties": {
+				"size": {
+					"$ref": "#/definitions/quantity"
+				},
+				"storageClassName": {
+					"$ref": "#/definitions/name"
+				}
+			}
+		},
+		"cpuQuantity": {
+			"description": "Positive CPU as a Kubernetes Quantity. 1000m is one CPU.",
+			"type": "string",
+			"pattern": "^(?:[1-9][0-9]*(?:\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)(?:m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$"
+		},
+		"postgresqlResources": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["requests", "limits"],
+			"properties": {
+				"requests": {
+					"$ref": "#/definitions/postgresqlResourceSet"
+				},
+				"limits": {
+					"$ref": "#/definitions/postgresqlResourceSet"
+				}
+			}
+		},
+		"postgresqlResourceSet": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["cpu", "memory", "ephemeral-storage"],
+			"properties": {
+				"cpu": {
+					"$ref": "#/definitions/cpuQuantity"
+				},
+				"memory": {
+					"description": "auto: the chart derives the size from postgresql.parameters and max_connections. A request of auto follows the limit. An explicit limit must hold the derived size.",
+					"oneOf": [
+						{
+							"const": "auto"
+						},
+						{
+							"$ref": "#/definitions/quantity"
+						}
+					]
+				},
+				"ephemeral-storage": {
+					"$ref": "#/definitions/quantity"
+				}
+			}
+		}
+	},
+	"properties": {
+		"global": {
+			"type": "object"
+		},
+		"release": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["version", "commit"],
+			"properties": {
+				"version": {
+					"type": "string",
+					"pattern": "^(?:v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?|[a-f0-9]{40})$"
+				},
+				"commit": {
+					"type": "string",
+					"pattern": "^[a-f0-9]{40}$"
+				}
+			}
+		},
+		"images": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"agent",
+				"alertmanager",
+				"postgres",
+				"postgres-exporter",
+				"server",
+				"victoria-metrics",
+				"vmalert"
+			],
+			"properties": {
+				"agent": {
+					"$ref": "#/definitions/image"
+				},
+				"alertmanager": {
+					"$ref": "#/definitions/image"
+				},
+				"postgres": {
+					"$ref": "#/definitions/image"
+				},
+				"postgres-exporter": {
+					"$ref": "#/definitions/image"
+				},
+				"server": {
+					"$ref": "#/definitions/image"
+				},
+				"victoria-metrics": {
+					"$ref": "#/definitions/image"
+				},
+				"vmalert": {
+					"$ref": "#/definitions/image"
+				}
+			}
+		},
+		"host": {
+			"type": "string",
+			"pattern": "^(?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$"
+		},
+		"deploymentEnvironment": {
+			"type": "string",
+			"pattern": "^[a-z0-9._-]{1,64}$"
+		},
+		"trustedProxies": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 512
+		},
+		"secret": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["name"],
+			"properties": {
+				"name": {
+					"type": "string",
+					"pattern": "^[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?$"
+				}
+			}
+		},
+		"route": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["parentRefs"],
+			"properties": {
+				"parentRefs": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 4,
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["name"],
+						"properties": {
+							"name": {
+								"$ref": "#/definitions/requiredName"
+							},
+							"namespace": {
+								"$ref": "#/definitions/requiredName"
+							},
+							"sectionName": {
+								"$ref": "#/definitions/requiredName"
+							}
+						}
+					}
+				}
+			}
+		},
+		"networkPolicy": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"dns",
+				"gateway",
+				"metrics",
+				"traceCollector",
+				"externalEgress",
+				"kubernetesApi"
+			],
+			"properties": {
+				"kubernetesApi": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["cidr", "port"],
+					"properties": {
+						"cidr": {
+							"$ref": "#/definitions/cidr"
+						},
+						"port": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 65535
+						}
+					}
+				},
+				"dns": {
+					"$ref": "#/definitions/requiredPeer"
+				},
+				"gateway": {
+					"$ref": "#/definitions/requiredPeer"
+				},
+				"modelGatewayPorts": {
+					"type": "array",
+					"maxItems": 4,
+					"uniqueItems": true,
+					"items": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 65535
+					}
+				},
+				"modelEndpoints": {
+					"type": "array",
+					"maxItems": 16,
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["cidr", "ports"],
+						"properties": {
+							"cidr": {
+								"$ref": "#/definitions/privateCidr"
+							},
+							"ports": {
+								"type": "array",
+								"minItems": 1,
+								"maxItems": 8,
+								"uniqueItems": true,
+								"items": {
+									"$ref": "#/definitions/port"
+								}
+							}
+						}
+					}
+				},
+				"scmEndpoints": {
+					"type": "array",
+					"maxItems": 16,
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["cidr", "ports"],
+						"properties": {
+							"cidr": {
+								"$ref": "#/definitions/privateCidr"
+							},
+							"ports": {
+								"type": "array",
+								"minItems": 1,
+								"maxItems": 8,
+								"uniqueItems": true,
+								"items": {
+									"$ref": "#/definitions/port"
+								}
+							}
+						}
+					}
+				},
+				"metrics": {
+					"$ref": "#/definitions/peer"
+				},
+				"traceCollector": {
+					"$ref": "#/definitions/peer"
+				},
+				"externalEgress": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["cidr", "except"],
+					"properties": {
+						"cidr": {
+							"$ref": "#/definitions/cidr"
+						},
+						"except": {
+							"type": "array",
+							"maxItems": 16,
+							"items": {
+								"$ref": "#/definitions/cidr"
+							}
+						}
+					}
+				}
+			}
+		},
+		"privacyJournal": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"retention",
+				"backupsEnabled",
+				"bucket",
+				"prefix",
+				"credentialSecret",
+				"endpoint",
+				"region",
+				"port",
+				"uriStyle",
+				"cidr",
+				"privateCa",
+				"objectLockDays"
+			],
+			"properties": {
+				"retention": {
+					"type": "string",
+					"description": "Age before the database prunes a privacy fact when backups are explicitly off."
+				},
+				"backupsEnabled": {
+					"type": "boolean",
+					"description": "Require an observed recovery point before pruning. Set false only when the installation retains no database backups."
+				},
+				"bucket": {
+					"type": "string",
+					"description": "Bucket for privacy facts. If empty, use the PostgreSQL backup bucket when chart backups are enabled."
+				},
+				"prefix": {
+					"type": "string",
+					"pattern": "^(?:[A-Za-z0-9_-]+/)+$",
+					"description": "Object prefix for the journal identity."
+				},
+				"credentialSecret": {
+					"type": "string",
+					"description": "Secret in the release namespace with accessKeyId and secretAccessKey for the journal prefix."
+				},
+				"endpoint": {
+					"type": "string",
+					"pattern": "^[A-Za-z0-9.-]*$",
+					"description": "S3 endpoint hostname. The default AWS regional endpoint applies when this is empty for an explicit bucket."
+				},
+				"region": {
+					"type": "string",
+					"pattern": "^[A-Za-z0-9-]+$",
+					"description": "Signing region of the journal bucket."
+				},
+				"port": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 65535,
+					"description": "HTTPS port of the S3 endpoint."
+				},
+				"uriStyle": {
+					"type": "string",
+					"enum": ["host", "path"],
+					"description": "S3 bucket addressing style."
+				},
+				"cidr": {
+					"$ref": "#/definitions/cidr",
+					"description": "Network block of the journal endpoint. Leave empty to use external egress."
+				},
+				"privateCa": {
+					"type": "string",
+					"description": "Secret with the private endpoint CA in s3-ca.crt."
+				},
+				"objectLockDays": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Retention in days on each object. Set 0 to use the bucket policy."
+				}
+			}
+		},
+		"postgresql": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"bundled",
+				"database",
+				"tls",
+				"persistence",
+				"resources",
+				"backup",
+				"metrics",
+				"external",
+				"parameters"
+			],
+			"properties": {
+				"parameters": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"shared_buffers": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"work_mem": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"maintenance_work_mem": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"autovacuum_work_mem": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"effective_cache_size": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"max_wal_size": {
+							"type": "string",
+							"pattern": "^[1-9][0-9]*(?:kB|MB|GB)$",
+							"description": "Bytes, parsed by PostgreSQL. Use whole kB, MB or GB; their multiplier is 1024."
+						},
+						"max_connections": {
+							"type": "integer",
+							"minimum": 4
+						},
+						"autovacuum_max_workers": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 16
+						},
+						"max_parallel_workers_per_gather": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 16
+						},
+						"hash_mem_multiplier": {
+							"type": "number",
+							"minimum": 1,
+							"maximum": 10
+						}
+					}
+				},
+				"bundled": {
+					"type": "boolean"
+				},
+				"database": {
+					"type": "string",
+					"pattern": "^[a-z_][a-z0-9_]{0,62}$"
+				},
+				"tls": {
+					"description": "An existing Secret with ca.crt, and for the bundled server tls.crt and tls.key. The templates require its name.",
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["existingSecret"],
+					"properties": {
+						"existingSecret": {
+							"type": "string",
+							"pattern": "^(?:[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?)?$"
+						}
+					}
+				},
+				"majorVersion": {
+					"description": "The PostgreSQL major of the bundled cluster. Null keeps the major of the cluster on the volume.",
+					"enum": [null, 18, 19]
+				},
+				"upgradeMode": {
+					"description": "How this apply upgrades the bundled 18 cluster to majorVersion 19. Null upgrades nothing.",
+					"enum": [null, "copy", "link"]
+				},
+				"startupMinutes": { "type": "integer", "minimum": 10 },
+				"persistence": {
+					"$ref": "#/definitions/volume"
+				},
+				"resources": {
+					"$ref": "#/definitions/postgresqlResources"
+				},
+				"backup": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"enabled",
+						"externallyManaged",
+						"s3",
+						"restore",
+						"retentionFull",
+						"schedule",
+						"resources",
+						"clientTlsSecret"
+					],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"externallyManaged": {
+							"type": "boolean"
+						},
+						"readOnly": {
+							"type": ["boolean", "null"]
+						},
+						"clientTlsSecret": {
+							"$ref": "#/definitions/name"
+						},
+						"s3": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["bucket", "endpoint", "region", "uriStyle", "cidr", "port", "privateCa"],
+							"properties": {
+								"bucket": {
+									"type": "string",
+									"pattern": "^(?:[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$"
+								},
+								"endpoint": {
+									"type": "string",
+									"pattern": "^[A-Za-z0-9.-]{0,253}(?::[0-9]{1,5})?$"
+								},
+								"region": {
+									"type": "string",
+									"pattern": "^[A-Za-z0-9-]{0,64}$"
+								},
+								"uriStyle": {
+									"enum": ["path", "host"]
+								},
+								"cidr": {
+									"$ref": "#/definitions/cidr"
+								},
+								"port": {
+									"$ref": "#/definitions/port"
+								},
+								"privateCa": {
+									"type": "boolean"
+								}
+							}
+						},
+						"restore": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["enabled", "time", "resources"],
+							"properties": {
+								"enabled": {
+									"type": "boolean"
+								},
+								"time": {
+									"type": "string",
+									"pattern": "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?[+-][0-9]{2}(?::?[0-9]{2})?)?$"
+								},
+								"resources": {
+									"$ref": "#/definitions/resources"
+								}
+							}
+						},
+						"retentionFull": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 52,
+							"description": "Number of full backups, parsed as an integer by pgBackRest repo1-retention-full."
+						},
+						"schedule": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["full", "differential"],
+							"properties": {
+								"full": {
+									"type": "string",
+									"maxLength": 128
+								},
+								"differential": {
+									"type": "string",
+									"maxLength": 128
+								}
+							}
+						},
+						"resources": {
+							"$ref": "#/definitions/resources"
+						}
+					}
+				},
+				"metrics": {
+					"description": "A postgres_exporter Deployment that reads PostgreSQL through the role hephaestus_monitor. Needs DATABASE_MONITOR_PASSWORD in secret.name.",
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled", "statementLimit", "resources"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"statementLimit": {
+							"description": "The statements with the most total execution time that the exporter reports, by query id only.",
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 100
+						},
+						"resources": {
+							"$ref": "#/definitions/resources"
+						}
+					}
+				},
+				"external": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["host", "port", "cidr"],
+					"properties": {
+						"host": {
+							"type": "string",
+							"pattern": "^[A-Za-z0-9.-]{0,253}$"
+						},
+						"port": {
+							"$ref": "#/definitions/port"
+						},
+						"cidr": {
+							"$ref": "#/definitions/cidr"
+						}
+					}
+				}
+			}
+		},
+		"server": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"replicas",
+				"gitCache",
+				"resources",
+				"databasePool",
+				"drainTimeoutSeconds",
+				"inboxClaimers",
+				"jvm",
+				"stopped",
+				"securityContact",
+				"legalOverrides"
+			],
+			"properties": {
+				"jvm": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["headRoomPercent", "threadCount"],
+					"properties": {
+						"headRoomPercent": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 50,
+							"description": "The percent of the server's memory limit that the buildpack's memory calculator keeps out of the JVM's budget, for native memory that it does not count (BPL_JVM_HEAD_ROOM)."
+						},
+						"threadCount": {
+							"type": "integer",
+							"minimum": 1,
+							"description": "The threads whose stacks the buildpack's memory calculator reserves before it sizes the heap (BPL_JVM_THREAD_COUNT)."
+						}
+					}
+				},
+				"databasePool": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["maximumPoolSize", "minimumIdle"],
+					"properties": {
+						"maximumPoolSize": {
+							"oneOf": [
+								{
+									"type": "integer",
+									"minimum": 1,
+									"maximum": 400
+								},
+								{
+									"const": "auto"
+								}
+							]
+						},
+						"minimumIdle": {
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 400
+						}
+					}
+				},
+				"replicas": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Number of servers. It also sizes PostgreSQL's connections, so stop the servers with server.stopped, not with 0."
+				},
+				"gitCache": {
+					"$ref": "#/definitions/cache"
+				},
+				"resources": {
+					"$ref": "#/definitions/resources"
+				},
+				"drainTimeoutSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 86400,
+					"description": "Whole seconds. The chart emits a Spring Boot Duration for the server's drain and an integer Kubernetes termination grace period."
+				},
+				"modelOutageWindowSeconds": {
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 604800,
+					"description": "Whole seconds from a review's submission that it waits through a model provider outage or rate limit without spending a retry."
+				},
+				"inboxClaimers": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"stopped": {
+					"type": "boolean",
+					"description": "Stops the servers without changing server.replicas, the count that sizes PostgreSQL's connections. Use it for a stopped upgrade and for database maintenance."
+				},
+				"securityContact": {
+					"type": "string",
+					"pattern": "^(?:(?:mailto:|https://|tel:)\\S+)?$"
+				},
+				"legalOverrides": {
+					"type": "string",
+					"pattern": "^(?:[a-z0-9](?:[-a-z0-9.]{0,251}[a-z0-9])?)?$"
+				}
+			}
+		},
+		"migration": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["resources", "enabled", "databasePool"],
+			"properties": {
+				"databasePool": {
+					"$ref": "#/definitions/databasePool"
+				},
+				"enabled": {
+					"type": "boolean"
+				},
+				"resources": {
+					"$ref": "#/definitions/resources"
+				}
+			}
+		},
+		"observability": {
+			"description": "Render the release's alert rules for the rule evaluator of the cluster.",
+			"type": "object",
+			"additionalProperties": false,
+			"properties": {
+				"alertRules": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"configMap": {
+							"description": "Render a ConfigMap with the groups of the rule file that apply to the release.",
+							"type": "boolean"
+						},
+						"prometheusRule": {
+							"description": "Render a PrometheusRule with the groups of the rule file. The CRD of the Prometheus Operator must exist.",
+							"type": "boolean"
+						},
+						"labels": {
+							"description": "Labels for the ConfigMap and the PrometheusRule, for the rule selector of your Prometheus.",
+							"$ref": "#/definitions/labels"
+						}
+					}
+				},
+				"dashboards": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"namespace": {
+							"description": "An existing namespace for the release dashboards of an external VictoriaMetrics. Empty renders them only with the bundled stack, in the release namespace.",
+							"$ref": "#/definitions/name"
+						}
+					}
+				},
+				"stack": {
+					"description": "A monitoring stack in the release's namespace: VictoriaMetrics, vmalert and Alertmanager.",
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"nodeExporters": {
+							"description": "The node-exporter of each node as <IPv4 address>:<port>. The stack scrapes them as job node and loads the group hephaestus-node.",
+							"type": "array",
+							"uniqueItems": true,
+							"items": {
+								"type": "string",
+								"pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9]):(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$"
+							}
+						},
+						"firewallPolicyNodeExporters": {
+							"description": "Addresses from nodeExporters that must report the host firewall policy check.",
+							"type": "array",
+							"uniqueItems": true,
+							"items": {
+								"type": "string"
+							}
+						},
+						"retention": {
+							"description": "Sample retention, parsed by VictoriaMetrics retentionPeriod. Use a positive integer followed by d for days or w for weeks.",
+							"type": "string",
+							"pattern": "^[1-9][0-9]*[dw]$"
+						},
+						"persistence": {
+							"$ref": "#/definitions/volume"
+						},
+						"alertmanager": {
+							"type": "object",
+							"additionalProperties": false,
+							"properties": {
+								"configSecret": {
+									"description": "The Secret with the key alertmanager.yml. Required when the stack is enabled.",
+									"$ref": "#/definitions/name"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		"priorityClasses": {
+			"description": "Create the three PriorityClasses, or name three that exist: the roles' above the conversations' above the reviews'.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["create", "roles", "conversations", "reviews"],
+			"properties": {
+				"create": {
+					"type": "boolean"
+				},
+				"roles": {
+					"$ref": "#/definitions/name"
+				},
+				"conversations": {
+					"$ref": "#/definitions/name"
+				},
+				"reviews": {
+					"$ref": "#/definitions/name"
+				}
+			},
+			"if": {
+				"properties": {
+					"create": {
+						"const": true
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"roles": {
+						"type": "string",
+						"const": ""
+					},
+					"conversations": {
+						"type": "string",
+						"const": ""
+					},
+					"reviews": {
+						"type": "string",
+						"const": ""
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"roles": {
+						"type": "string",
+						"minLength": 1
+					},
+					"conversations": {
+						"type": "string",
+						"minLength": 1
+					},
+					"reviews": {
+						"type": "string",
+						"minLength": 1
+					}
+				}
+			}
+		},
+		"sandbox": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"enabled",
+				"namespace",
+				"reviewMemory",
+				"quota",
+				"gateway",
+				"runtime",
+				"templates",
+				"conversationTurns"
+			],
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"namespace": {
+					"type": "string",
+					"pattern": "^(?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)?$"
+				},
+				"reviewMemory": {
+					"description": "Memory for review Pods, in whole Mi or Gi, parsed by chart memory conversion and Kubernetes Quantity. Concurrent reviews are this over one review Pod request and its RuntimeClass overhead.",
+					"type": "string",
+					"pattern": "^[1-9][0-9]*(?:Mi|Gi)$"
+				},
+				"quota": {
+					"$ref": "#/definitions/sandboxQuota"
+				},
+				"gateway": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["maxConnections"],
+					"properties": {
+						"maxConnections": {
+							"description": "Connections that the sandbox gateway holds open at most.",
+							"type": "integer",
+							"minimum": 1
+						}
+					}
+				},
+				"runtime": {
+					"description": "The node selectors and tolerations shared by sandbox templates.",
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["nodeSelector", "tolerations"],
+					"properties": {
+						"nodeSelector": {
+							"type": "object",
+							"additionalProperties": {
+								"type": "string",
+								"maxLength": 63
+							}
+						},
+						"tolerations": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"additionalProperties": false,
+								"properties": {
+									"key": {
+										"type": "string"
+									},
+									"operator": {
+										"enum": ["Exists", "Equal"]
+									},
+									"value": {
+										"type": "string"
+									},
+									"effect": {
+										"enum": ["NoSchedule", "PreferNoSchedule", "NoExecute"]
+									},
+									"tolerationSeconds": {
+										"type": "integer",
+										"minimum": 0
+									}
+								}
+							}
+						}
+					}
+				},
+				"templates": {
+					"description": "The SandboxTemplates of the sandbox kinds.",
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["runtimeClassName", "podOverhead", "review", "conversation"],
+					"properties": {
+						"runtimeClassName": {
+							"type": "string"
+						},
+						"review": {
+							"$ref": "#/definitions/sandboxTemplate"
+						},
+						"conversation": {
+							"$ref": "#/definitions/sandboxTemplate"
+						},
+						"podOverhead": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["cpuMillis", "memoryMi"],
+							"properties": {
+								"cpuMillis": {
+									"type": "integer",
+									"minimum": 0,
+									"description": "Whole millicores, read as an integer by chart arithmetic. 1000 millicores is one CPU."
+								},
+								"memoryMi": {
+									"type": "integer",
+									"minimum": 0,
+									"description": "Whole mebibytes, read as an integer by chart arithmetic. One mebibyte is 1048576 bytes."
+								}
+							}
+						}
+					}
+				},
+				"controller": {
+					"description": "The agent-sandbox controller in the release namespace, for a cluster whose admins grant it the read-only ClusterRole of the admin bundle.",
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled", "image", "resources"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"image": {
+							"description": "The controller image of k3s-agent-sandbox.yaml, by digest. A chart test keeps the two equal.",
+							"type": "string",
+							"pattern": "^registry\\.k8s\\.io/agent-sandbox/agent-sandbox-controller:[^@]+@sha256:[a-f0-9]{64}$"
+						},
+						"resources": {
+							"$ref": "#/definitions/resources"
+						}
+					}
+				},
+				"conversationTurns": {
+					"description": "Concurrent conversation turns: auto derives the largest count within sandbox.budget; an explicit count is checked when a budget is set.",
+					"oneOf": [
+						{
+							"const": "auto"
+						},
+						{
+							"type": "integer",
+							"minimum": 0,
+							"maximum": 2147483647
+						}
+					]
+				},
+				"budget": {
+					"type": "object",
+					"additionalProperties": false,
+					"description": "Allocatable CPU and memory of the nodes that hold this release, at steady state and the drained-upgrade peak. Required for auto admission. The chart keeps 5 % of it and outsideRelease free. No managed-cluster default.",
+					"properties": {
+						"cpu": {
+							"$ref": "#/definitions/quantity"
+						},
+						"memory": {
+							"$ref": "#/definitions/quantity"
+						},
+						"outsideRelease": {
+							"description": "The requests of workloads outside this release on the same nodes, such as the cluster's DNS and Gateway. The chart keeps them out of the budget.",
+							"type": "object",
+							"additionalProperties": false,
+							"properties": {
+								"cpu": {
+									"$ref": "#/definitions/cpuQuantity"
+								},
+								"memory": {
+									"$ref": "#/definitions/quantity"
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		"config": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"releaseCheckEnabled",
+				"commitIdentityResolutionEnabled",
+				"llmUsageRetention",
+				"feedbackRetention",
+				"teamWorkKeepAfterProjectEnd",
+				"llmDisplayCurrency",
+				"llmPrivateHosts",
+				"llmPrivateHostsAllowHttp",
+				"privateCa",
+				"scmPrivateHosts",
+				"researchOrganization",
+				"researchMinPeople",
+				"workspaceCreationPolicy",
+				"publicActivity",
+				"publicUsage",
+				"pageExperienceMetrics",
+				"browserFaultReports",
+				"pageTools",
+				"mcpEnabled",
+				"mentorReviewEnabled",
+				"sync",
+				"credentialKey",
+				"systemKey",
+				"auth",
+				"github",
+				"figma",
+				"gitlab",
+				"slack",
+				"outline",
+				"email",
+				"tracing"
+			],
+			"properties": {
+				"releaseCheckEnabled": {
+					"type": "boolean"
+				},
+				"commitIdentityResolutionEnabled": {
+					"type": "boolean"
+				},
+				"llmUsageRetention": {
+					"type": "string",
+					"pattern": "^P[0-9]+D$",
+					"description": "Retention in whole days, parsed by Spring Boot Duration from ISO-8601 P followed by an integer and D, such as P400D."
+				},
+				"feedbackRetention": {
+					"type": "string",
+					"pattern": "^P(1[5-9]|[2-9][0-9]|[1-9][0-9]{2,})D$",
+					"description": "Retention of at least 15 whole days, parsed by Spring Boot Duration from ISO-8601 P followed by an integer and D, such as P400D."
+				},
+				"teamWorkKeepAfterProjectEnd": {
+					"type": "string",
+					"pattern": "^P(([0-9]|10)Y|([0-9]{1,2}|1[01][0-9]|120)M|([0-9]{1,3}|[12][0-9]{3}|3[0-5][0-9]{2}|36[0-5][0-9]|3660)D)$",
+					"description": "How long after the default project end its team work is kept, as one ISO-8601 number of years, months or days, at most 10 years, such as P6M or P0D."
+				},
+				"llmDisplayCurrency": {
+					"enum": ["", "EUR"]
+				},
+				"llmPrivateHosts": {
+					"type": "array",
+					"maxItems": 32,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9._:/-]+$"
+					}
+				},
+				"scmPrivateHosts": {
+					"type": "array",
+					"maxItems": 32,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9._:/-]+$"
+					}
+				},
+				"llmPrivateHostsAllowHttp": {
+					"type": "boolean"
+				},
+				"privateCa": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["existingSecret", "key"],
+					"properties": {
+						"existingSecret": {
+							"type": "string"
+						},
+						"key": {
+							"type": "string",
+							"minLength": 1
+						}
+					}
+				},
+				"researchOrganization": {
+					"type": "string",
+					"maxLength": 300
+				},
+				"researchMinPeople": {
+					"type": "integer",
+					"minimum": 20
+				},
+				"workspaceCreationPolicy": {
+					"enum": ["ADMIN_ONLY", "SELF_SERVICE"]
+				},
+				"publicActivity": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled", "repositoryVisibilityMaxAge"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"repositoryVisibilityMaxAge": {
+							"$ref": "#/definitions/duration"
+						}
+					}
+				},
+				"publicUsage": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						}
+					}
+				},
+				"pageExperienceMetrics": {
+					"type": "boolean"
+				},
+				"browserFaultReports": {
+					"type": "boolean"
+				},
+				"pageTools": {
+					"type": "boolean"
+				},
+				"mcpEnabled": {
+					"type": "boolean"
+				},
+				"mentorReviewEnabled": {
+					"type": "boolean"
+				},
+				"sync": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["runOnStartup", "timeframeDays", "syncCron", "cooldownMinutes", "backfill"],
+					"properties": {
+						"runOnStartup": {
+							"type": "boolean"
+						},
+						"timeframeDays": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 365,
+							"description": "Whole days, bound to an application integer. This is the initial sync and reconciliation timeframe."
+						},
+						"syncCron": {
+							"description": "A Spring cron expression with six fields, seconds first.",
+							"type": "string",
+							"pattern": "^\\S+( \\S+){5}$"
+						},
+						"cooldownMinutes": {
+							"type": "integer",
+							"minimum": 1,
+							"maximum": 1440,
+							"description": "Whole minutes, bound to an application integer. This is the minimum interval between syncs."
+						},
+						"backfill": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["enabled", "batchSize", "rateLimitThreshold", "intervalSeconds"],
+							"properties": {
+								"enabled": {
+									"type": "boolean",
+									"description": "Turns on the historical backfill of issues and pull requests after the recent sync."
+								},
+								"batchSize": {
+									"type": "integer",
+									"minimum": 1,
+									"description": "Most pages of issues or pull requests that one backfill cycle reads for each repository.",
+									"maximum": 1000
+								},
+								"rateLimitThreshold": {
+									"type": "integer",
+									"minimum": 0,
+									"description": "Remaining provider API requests below which the backfill waits for the next cycle."
+								},
+								"intervalSeconds": {
+									"type": "integer",
+									"minimum": 10,
+									"description": "Seconds between backfill cycles. A cycle holds its lock for 30 seconds, so a value below 30 runs every 30 seconds.",
+									"maximum": 86400
+								}
+							}
+						}
+					}
+				},
+				"credentialKey": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["version", "priorVersion", "rotationEnabled"],
+					"properties": {
+						"version": {
+							"type": "integer",
+							"minimum": 1
+						},
+						"priorVersion": {
+							"type": "string",
+							"pattern": "^(?:[1-9][0-9]*)?$"
+						},
+						"rotationEnabled": {
+							"type": "boolean"
+						}
+					}
+				},
+				"systemKey": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["rotationEnabled"],
+					"properties": {
+						"rotationEnabled": {
+							"type": "boolean"
+						}
+					}
+				},
+				"auth": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"assuranceEnforced",
+						"bootstrapAdmins",
+						"browserExtensionIds",
+						"oidcProviders",
+						"signingKeyNotBefore",
+						"passkeys"
+					],
+					"properties": {
+						"assuranceEnforced": {
+							"type": "boolean"
+						},
+						"signingKeyNotBefore": {
+							"type": "string",
+							"pattern": "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z)?$",
+							"description": "Empty, or a UTC ISO-8601 instant after which a starting server makes a new JWT signing key."
+						},
+						"bootstrapAdmins": {
+							"$ref": "#/definitions/stringList"
+						},
+						"browserExtensionIds": {
+							"$ref": "#/definitions/stringList"
+						},
+						"oidcProviders": {
+							"type": "object",
+							"description": "OpenID Connect login providers that the server adds at its first start, keyed by registration ID. The Secret holds OIDC_<ID>_CLIENT_SECRET.",
+							"propertyNames": {
+								"pattern": "^[a-z][a-z0-9]{1,30}$",
+								"not": {
+									"enum": ["github", "gitlab", "slack", "outline"]
+								}
+							},
+							"additionalProperties": {
+								"type": "object",
+								"additionalProperties": false,
+								"required": ["issuer", "clientId", "displayName"],
+								"properties": {
+									"issuer": {
+										"type": "string",
+										"pattern": "^https://[^/?#@\\s]+(/[^?#\\s]*)?$",
+										"maxLength": 512,
+										"description": "The issuer exactly as the provider's discovery document names it."
+									},
+									"clientId": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 512
+									},
+									"displayName": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 255
+									}
+								}
+							}
+						},
+						"passkeys": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"instanceAdminRequired",
+								"workspaceAdminRequired",
+								"rpId",
+								"allowedOrigins",
+								"adminMaxAge"
+							],
+							"properties": {
+								"instanceAdminRequired": {
+									"type": "boolean"
+								},
+								"workspaceAdminRequired": {
+									"type": "boolean"
+								},
+								"rpId": {
+									"$ref": "#/definitions/text"
+								},
+								"allowedOrigins": {
+									"$ref": "#/definitions/stringList"
+								},
+								"adminMaxAge": {
+									"$ref": "#/definitions/duration"
+								}
+							}
+						}
+					}
+				},
+				"github": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["oauthClientId", "appId", "appClientId", "appInstallationUrl"],
+					"properties": {
+						"oauthClientId": {
+							"$ref": "#/definitions/text"
+						},
+						"appId": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"appClientId": {
+							"$ref": "#/definitions/text"
+						},
+						"appInstallationUrl": {
+							"$ref": "#/definitions/text"
+						}
+					}
+				},
+				"figma": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["oauthClientId", "allowAccountCreation"],
+					"properties": {
+						"oauthClientId": {
+							"type": "string",
+							"maxLength": 512,
+							"description": "Set the Figma app client ID for sign-in and linking. Store FIGMA_OAUTH_CLIENT_SECRET in the release Secret. Leave the ID empty to skip setup."
+						},
+						"allowAccountCreation": {
+							"type": "boolean",
+							"description": "Allow a first Figma sign-in to create a Hephaestus account. When off, people must connect Figma to an existing account in User settings."
+						}
+					}
+				},
+				"gitlab": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled", "oauthClientId", "oauthBaseUrl", "oauthDisplayName"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"oauthClientId": {
+							"$ref": "#/definitions/text"
+						},
+						"oauthBaseUrl": {
+							"type": "string",
+							"pattern": "^https://"
+						},
+						"oauthDisplayName": {
+							"$ref": "#/definitions/text"
+						}
+					}
+				},
+				"slack": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["enabled", "clientId"],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"clientId": {
+							"$ref": "#/definitions/text"
+						}
+					}
+				},
+				"outline": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"enabled",
+						"allowedOrigins",
+						"oauthBaseUrl",
+						"oauthClientId",
+						"oauthDisplayName"
+					],
+					"properties": {
+						"enabled": {
+							"type": "boolean"
+						},
+						"allowedOrigins": {
+							"$ref": "#/definitions/stringList"
+						},
+						"oauthBaseUrl": {
+							"$ref": "#/definitions/text"
+						},
+						"oauthClientId": {
+							"$ref": "#/definitions/text"
+						},
+						"oauthDisplayName": {
+							"$ref": "#/definitions/text"
+						}
+					}
+				},
+				"email": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"host",
+						"port",
+						"tls",
+						"username",
+						"from",
+						"fromName",
+						"replyTo",
+						"rateLimit"
+					],
+					"properties": {
+						"host": {
+							"$ref": "#/definitions/text"
+						},
+						"port": {
+							"$ref": "#/definitions/port"
+						},
+						"tls": {
+							"enum": ["starttls", "implicit"]
+						},
+						"username": {
+							"$ref": "#/definitions/text"
+						},
+						"from": {
+							"$ref": "#/definitions/text"
+						},
+						"fromName": {
+							"$ref": "#/definitions/text"
+						},
+						"replyTo": {
+							"$ref": "#/definitions/text"
+						},
+						"rateLimit": {
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["dailyCapacity", "optionalDailyCapacity"],
+							"properties": {
+								"dailyCapacity": {
+									"type": "integer",
+									"minimum": 2,
+									"description": "Most emails that this instance sends per day."
+								},
+								"optionalDailyCapacity": {
+									"type": "integer",
+									"minimum": 1,
+									"description": "Most optional emails, such as product feedback notifications, that this instance sends per day. Must be lower than dailyCapacity."
+								}
+							}
+						}
+					}
+				},
+				"tracing": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["otlpEnabled", "otlpEndpoint", "samplingProbability"],
+					"properties": {
+						"otlpEnabled": {
+							"type": "boolean"
+						},
+						"otlpEndpoint": {
+							"$ref": "#/definitions/text"
+						},
+						"samplingProbability": {
+							"type": "string",
+							"pattern": "^(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?)$"
+						}
+					}
+				}
+			}
+		}
+	}
+}

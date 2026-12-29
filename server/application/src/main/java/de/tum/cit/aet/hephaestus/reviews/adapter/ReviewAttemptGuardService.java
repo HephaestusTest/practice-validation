@@ -1,0 +1,24 @@
+package de.tum.cit.aet.hephaestus.reviews.adapter;
+
+import de.tum.cit.aet.hephaestus.reviews.handler.ResultAdmissionService;
+import de.tum.cit.aet.hephaestus.reviews.job.ReviewJobRepository;
+import de.tum.cit.aet.hephaestus.reviews.spi.ReviewAttemptGuard;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+@Component
+@RequiredArgsConstructor
+public class ReviewAttemptGuardService implements ReviewAttemptGuard {
+    private final ReviewJobRepository jobs;
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireOwner(long workspaceId, UUID jobId, int attempt) {
+        var job = jobs.findByIdAndWorkspaceIdForUpdate(jobId, workspaceId)
+                .orElseThrow(ResultAdmissionService.StaleAttemptException::new);
+        if (!job.isHeldBy(attempt)) throw new ResultAdmissionService.StaleAttemptException();
+    }
+}

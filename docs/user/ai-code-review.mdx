@@ -1,0 +1,237 @@
+---
+title: Practice feedback
+description: How Hephaestus reviews pull requests, merge requests, and issues for engineering practices, and why a review did not run.
+page_type: feature
+---
+
+Hephaestus uses an AI model to review eligible work against the practices of your workspace.
+It records observations before it decides whether feedback would help you.
+The model can be wrong, so you decide what to do with feedback: fix the work, ask why, or disagree.
+[Respond to feedback](./practice-profile.mdx#respond-to-feedback) gives the steps.
+
+## Observations
+
+An observation says Met, Not met, Does not apply, or Could not determine.
+Not met lists the problems and their evidence.
+Each problem has its own severity: Critical, Major, Minor, or Trivial.
+An open question explains what the evidence could not settle.
+It is never sent as feedback.
+
+If Hephaestus cannot capture the evidence it needs, it records no observation.
+Withheld means that the review stopped feedback before delivery and recorded why.
+It does not mean that your work failed a practice.
+
+## What Hephaestus can and cannot do
+
+Hephaestus is an AI system, and it can be wrong.
+An AI model writes every piece of feedback.
+A workflow can check captured records with code alone or ask an agent to review them.
+
+In Hephaestus, each feedback card and the details of each observation carry this line:
+
+> Written by Hephaestus, an AI system. It can be wrong.
+
+Each comment on your work says so in its footer.
+The browser extension report shows the same line.
+
+Hephaestus can:
+
+- Check your work against the practices that your workspace chose.
+- Quote the lines or text that each problem rests on. It sends no feedback for a practice if a quote does not match the reviewed work.
+- Say when the evidence is not enough. Then the observation says Could not determine.
+
+Hephaestus cannot:
+
+- Prove that a problem matters. A matching quote shows where the problem is, not that the claim about it is right.
+- Find every problem. Met means that the review found the practice met in the evidence it read.
+- See context that the practice does not read, such as a decision your team made in a meeting.
+- Decide for you. Merge decisions stay with your reviewers.
+
+Practices about the author give no feedback on work that a bot account opened.
+Practices about the reviewer give no feedback on a review that a bot account submitted.
+GitHub and GitLab decide which accounts are bots.
+A co-author line in a commit, such as one that names an AI assistant, does not make the work a bot's.
+
+When feedback is wrong, [disagree in Hephaestus](./practice-profile.mdx#disagree-with-feedback). If Hephaestus commented on your work, you can remove the comment in the same step.
+For an operational review, a workspace admin can also [mark the observation incorrect](#corrections-by-workspace-admins).
+
+## Where feedback appears
+
+- On the work: a summary, line note, or file note about your current change.
+- On your [Practice profile](./practice-profile.mdx): private guidance about a pattern across your work.
+- In conversation: private feedback that Hephaestus can show when it fits your conversation.
+
+Feedback on the work appears only on GitHub and GitLab: on pull requests and merge requests that you wrote.
+Hephaestus posts no feedback on an issue, in a monitored Slack channel, or in an Outline document.
+Feedback about an issue goes only to your Practice profile and your conversation with Hephaestus.
+For a Slack thread or a document, Hephaestus writes no feedback, and your Practice profile shows the observations.
+A comment that Hephaestus posted on an issue earlier stays there.
+
+Feedback on the work waits until your pull request or merge request is ready for review.
+While it is a draft, feedback goes only to your Practice profile and your conversation.
+When you mark it ready, Hephaestus reviews it again and can comment on it.
+After the work is merged or closed, Hephaestus posts no new feedback on it.
+Private feedback on your Practice profile and in conversation can still arrive.
+
+A later review can correct a comment that Hephaestus posted on your pull request or merge request.
+The comment stays in the same thread with all its replies.
+Hephaestus leaves the comment alone if a person edits it or resolves the thread.
+
+On GitLab, a line note opens a discussion on the reviewed diff lines.
+If GitLab cannot place it on the diff, Hephaestus opens an overview discussion that links to the reviewed code.
+
+### When Hephaestus resolves a thread
+
+When a later review shows that you fixed every problem a line note or file note named, Hephaestus resolves that note's thread.
+The review must read the new version of your work in full, and the code that the note quoted must be gone.
+If one of those problems comes back, Hephaestus reopens the thread on GitHub.
+On GitLab, Hephaestus only resolves threads and never reopens them.
+GitLab does not say who reopened a thread, so a reopen by Hephaestus would look like yours.
+Instead, a problem that comes back gets a new note.
+
+Your own actions on a thread win.
+If you or anyone else resolves or reopens a thread, Hephaestus leaves that thread alone from then on.
+If someone replies after the note, Hephaestus does not resolve the thread.
+One exception: when your workspace connects with the personal access token of a person, Hephaestus acts as that person.
+A change that this person makes can then look like Hephaestus's own, so Hephaestus may change that thread again.
+
+Mentions, issue references, and links in feedback appear as code.
+Thus, a comment notifies no one and runs no GitLab quick action.
+
+Feedback about your reviewing stays on your own Practice profile or in your conversation.
+It does not address the work of another author as yours.
+
+To stop comments on the work that you author, turn off **Comments on your work** in [User settings](./user-settings.mdx).
+
+## A signed record in each comment
+
+Each comment that Hephaestus posts on your work also carries a hidden, signed record.
+The record says that Hephaestus generated the words, when it did, with which release and which model.
+It names no person and no workspace.
+Your instance publishes the keys that check the signature, so any tool can confirm that your instance signed the record.
+The signature alone does not show that the words next to it are the words that Hephaestus wrote.
+
+## Feedback mode
+
+The feedback mode of your workspace decides when feedback reaches you:
+
+- **Off** keeps observations and sends no feedback, on the work, on practice pages, or in conversation. An observation recorded with Off never counts toward your standing, even after feedback is turned on.
+- **Automatic** sends feedback to your practice page and your conversation. A copy on the work appears only while an admin keeps **Post on the work** on.
+
+Approve first has ended. No new feedback waits for approval, and no unsent draft was posted.
+
+Workspace admins can set a different mode for a practice group or a single practice.
+[Practice reviews and feedback mode](./practice-reviews.mdx#choose-the-feedback-mode) explains where they choose it.
+
+## Corrections by workspace admins
+
+A workspace admin can correct observations from operational reviews, such as repository reviews.
+They can mark an observation incorrect if it was wrong when made.
+The observation stays in your Practice profile and stops supporting new feedback.
+Open it there to see the workspace admin’s reason next to the observation.
+
+Hephaestus edits each comment that rests on that observation in GitHub or GitLab to say that the feedback was withdrawn.
+Your other comments stay as they are.
+If GitHub or GitLab cannot make that edit, the posted words stay visible.
+
+Once the admin removes the last incorrect mark, the observation can support feedback again, and the private feedback it held back can show again.
+Removing the incorrect mark does not bring back a comment on the work.
+
+A workspace admin can accept an observation to remove it from open-problem lists.
+Acceptance does not change the outcome or claim that you fixed the work.
+It does not override an incorrect mark.
+
+In earlier versions, a workspace admin could also withdraw a card on your Practice profile whose words were wrong.
+A card that was withdrawn stays withdrawn. Its observations did not change.
+
+## Troubleshooting
+
+### No comment appeared on your work
+
+A review can record observations without sending a comment.
+Check these causes:
+
+- Hephaestus found nothing that needed a comment.
+- A workspace admin has not turned on work copies. Feedback then stays on your practice page and in conversation.
+- The feedback mode is **Off**.
+- You turned off **Comments on your work**.
+- Hephaestus could not capture the evidence, so it recorded no observation.
+- The review withheld the feedback. [Observations](#observations) explains what that means.
+- The work is a draft, or it was merged or closed. [Where feedback appears](#where-feedback-appears) explains why.
+
+### No review ran on your work
+
+When no review can run on your work, your [Practice profile](./practice-profile.mdx) names the reason.
+Find the message below.
+If you are a workspace admin, the message links to the setting that changes it.
+
+#### "Hephaestus does not review your work here"
+
+You chose No AI.
+Select **Change your AI choice**.
+
+#### "No in-house model reviews your work here yet"
+
+You chose In-house, and the workspace has no in-house model for reviews.
+Ask a workspace admin for an in-house model, or select **Change your AI choice**.
+
+#### "No review model is ready for your work"
+
+Practices that need a model cannot review your work right now.
+In a personal workspace, check your AI choice.
+
+#### "Reviews here start only on request"
+
+The workspace does not review work by itself.
+Select **Request a review on Activity**, and [request a review](./activity.mdx#request-a-review) of eligible work.
+
+#### "Practice reviews are off here"
+
+The workspace turned practice reviews off.
+Ask a workspace admin.
+
+#### "Your work is outside the review scope"
+
+A workspace admin chose whose work the workspace reviews, and your work is not in it.
+Ask a workspace admin.
+
+#### "Hephaestus cannot match your work to you here yet"
+
+The workspace cannot match your work to your membership.
+In [User settings](./user-settings.mdx), connect the account that the workspace uses, or ask a workspace admin.
+
+#### "Hephaestus cannot match an email address in the commits of this work" [#an-email-address-in-the-commits]
+
+Hephaestus reviews a pull request only when it knows each author, committer and co-author of its commits.
+One of these email addresses leads to no GitHub or GitLab account that Hephaestus knows, or to more than one.
+
+1. Open the commits of the pull request on GitHub or GitLab.
+   Look for a person whose name does not lead to a profile.
+2. Ask that person to add the address to their GitHub or GitLab account and to confirm it.
+   Nobody can confirm a placeholder address. Then change the commit to an address of an account.
+   On GitLab, a committer or co-author needs the public email address of their profile.
+   An address with which they already wrote a commit here also works.
+   The same is true for the author of a merge commit.
+3. Wait for the next sync of the repository. If you asked for the review, ask again.
+   On GitLab, the sync reads open merge requests again.
+   It reads closed or merged ones for as long as an automatic review can wait.
+
+An automatic review waits and starts by itself when Hephaestus knows everyone.
+It waits up to 7 days, unless your instance operator changed that time.
+Hephaestus does not wait for GitHub Apps or for the coding tools that it knows, such as Claude and Copilot.
+
+#### "Hephaestus could not read the commits of this work"
+
+Hephaestus could not get the commits from GitHub or GitLab.
+An automatic review tries again by itself. If you asked for the review, ask again later.
+If the message stays, ask a workspace admin to check the connection.
+
+#### "No practice here reviews your work yet"
+
+No practice in the workspace reviews the work of the person who did it.
+Ask a workspace admin.
+
+#### "Reviews are paused in this workspace"
+
+The workspace is inactive.
+Ask a workspace admin to make it active again.

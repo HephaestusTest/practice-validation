@@ -1,0 +1,25 @@
+query GetProjectMembers($fullPath: ID!, $relations: [ProjectMemberRelation!], $first: Int!, $after: String) {
+    project(fullPath: $fullPath) {
+        id
+        projectMembers(first: $first, after: $after, relations: $relations) {
+            pageInfo {
+                hasNextPage
+                endCursor
+            }
+            nodes {
+                user {
+                    id
+                    username
+                    name
+                    avatarUrl
+                    webUrl
+                    bot
+                }
+                accessLevel {
+                    stringValue
+                    integerValue
+                }
+            }
+        }
+    }
+}

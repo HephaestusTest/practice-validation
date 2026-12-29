@@ -1,0 +1,857 @@
+---
+title: Testing Guide
+description: Choose the right test type and integrate with the Gradle-powered pipeline.
+---
+
+Choose the cheapest tier that can catch the bug. [Gradle recipes](#gradle-recipes) lists the commands.
+JUnit tags select tests independently of filenames. Use descriptive `*Test` and `*IntegrationTest`
+names for readers.
+
+## What a test protects
+
+A test earns its place when it protects a behavior that a user, an operator or a calling program depends on.
+Its name states that behavior.
+Apply two checks to each test that you add or change:
+
+- **Refactor check.** A correct change that keeps the behavior must not break the test.
+  A test that breaks anyway is a change detector. Rewrite it against the behavior, or delete it.
+- **Defect check.** A plausible bug in the behavior must break the test.
+  A test that no bug can break is a tautology. A deliberate break shows it.
+  For security-boundary classes, a [mutation run](./security-mutation-testing.mdx) shows it too.
+
+First extend the test that owns the behavior, as a row of its table when the case has the same shape.
+Test through the surface that callers use:
+
+| Subject | Surface | Assert |
+| --- | --- | --- |
+| Server behavior | HTTP through `WebTestClient`, or the public method of a domain service | The response, and the rows that the test created |
+| A call to a provider | A fake at the process boundary, such as `ScriptedGitHub` | What reached the provider |
+| Component | Its props, in a story | What the component derives and renders, and each callback it fires with its arguments |
+| SPA wire contract | The real router, in a route test | The request that it sends |
+| Chart | Values, through `helm template` | The rendered fields that the test name states |
+| Policy over configuration | Every workflow or every manifest | A property that holds for each one |
+
+A test makes its own workspace and people, and asserts only on them.
+It passes whatever other tests left behind.
+
+Use the real collaborator. Use a test double only at a process boundary, or for time and randomness.
+Assert the resulting state, not the calls that produced it.
+A `verify` of a call on a collaborator in the same process breaks on a correct refactor.
+It also passes when the collaborator does the wrong thing, such as a query without its `TYPE(…)` predicate.
+
+### Goldens and snapshots
+
+A golden file or a snapshot pins bytes. Use one only for these subjects:
+
+- A generated artifact whose diff a person reviews, such as the OpenAPI spec, the generated clients or the ERD.
+- A wire contract between two programs. Examples are a tool schema's structure, runner output that the server parses, and a recorded webhook.
+- A characterization of current behavior while a refactor runs. Delete it when the refactor merges.
+
+For other subjects, assert the behavior that the golden shows.
+A golden that fails on every edit gives no signal, and the reviewer only regenerates it.
+
+GitHub and GitLab keep the markers of feedback that Hephaestus already posted.
+The synthetic notes in `server/application/src/test/resources/feedback/markers/` cover both formats.
+`PostedMarkerGoldenTest` checks the copy ID and delivery tag of an older note and the lane, generation, key and part of a versioned marker.
+When the format changes, add a note for the new format and keep the existing notes.
+
+### Prompts and model behavior
+
+Deterministic tests protect the contract that the code depends on:
+
+- The structure of each tool schema: names, types, required fields and allowed values.
+- The prompt sections that the code reads.
+- The data that each turn receives, and the data that it withholds.
+- Every tool and field name that a prompt mentions exists in the schema.
+- The parsing and checking of model output.
+
+Do not test prompt wording.
+A wording pin fails on an improvement and on a removed rule alike, so it cannot tell them apart.
+
+Behavior quality is a measurement on labelled cases ([Feedback quality evaluation](./feedback-quality-evals.mdx)).
+Label each failure mode pass or fail. Validate a model judge against human labels before you use its result.
+A safety rule, such as the rule that quoted instructions are data, gets labelled cases, not a wording pin.
+
+### Refused in a new test
+
+`vp run gate:test-faults` refuses these faults in the server tests and the component tests, and its message names the right way for each one:
+
+| Fault | What it is |
+| --- | --- |
+| `own-context` | An annotation for a configuration, a property or a mock bean, each of which can start the server once more |
+| `whole-table` | A test outside the `database` tier that clears or counts a whole table |
+| `real-wait` | A test that waits for time to pass, not for an event |
+| `own-process` | A process or a container that a test starts |
+| `no-check` | A test that checks nothing |
+| `second-class` | A second test class for a product class in the same tier |
+| `beside-story` | A test in the `.test.tsx` of a web app component that has a story |
+
+There is no list of exceptions.
+The tests on the base are the allowance: a change can move a fault to another test, but not add one.
+`vp run report:test-faults` counts what is left.
+
+### Delete a test
+
+Delete a test when other tests catch the same faults, or when nobody depends on its behavior.
+To show that nothing is lost, list each behavior that the test protects.
+Break the product code for each one that still matters, and run the other tests of that code: each break must fail one of them.
+The pull request names the test that protects each behavior now, or says why none needs to.
+Coverage alone does not show this.
+
+Never weaken a test of feedback trust, a race, access, tenancy, erasure or the verifiable release.
+Before you delete one, someone who did not write the change chooses the breaks.
+The [migration guide](./database-migration.mdx) says when a migration test can go.
+A flaky test is a broken test ([Flaky tests](#flaky-tests)).
+
+### Test-value review
+
+`vp run report:test-churn` ranks tests and test-resource directories by the number of `refactor` and `perf` commits that modified them, then by all commits that changed them.
+Those commit types declare that behavior stays the same. Thus, a test near the top is a candidate change detector.
+A policy test, such as an architecture rule or the CI contract, changes when its subject changes. That alone does not make it a change detector.
+The report does not find a test that only `fix` and `feat` commits rewrite.
+
+Maintainers run the report each month. They apply the two checks to the top entries, and keep, rewrite or delete each one.
+`--since` sets the start of the window (default: 90 days ago), `--top` the number of rows, and `--ref` the branch.
+
+## Unit tests
+
+- Extend `BaseUnitTest` for isolated component tests.
+- Keep unit tests independent of Spring contexts and Testcontainers.
+
+## Integration tests
+
+- Extend `BaseIntegrationTest` for cross-component behavior.
+- Reuse the shared PostgreSQL Testcontainer.
+  The application connects as `hephaestus_app`, and Liquibase migrates as `hephaestus_owner`, as in production ([Database roles](../admin/helm-chart#database-roles)).
+  The application role cannot change the schema. A fixture that changes it uses `PostgreSQLTestContainer.ownerJdbc()`.
+- For webhook tests, deserialize recorded fixtures into the handler's event DTO.
+- In this tier, Mockito makes each mock as a subclass. Thus it refuses a record, an enum, a final class and a static method.
+  Use a real object with the values that the test needs. The JDK's clock is final too: `SpiedClock` stands in for it.
+
+The `test` profile starts no background work: no scheduled task, provider-event claimer, startup thread or `LISTEN` subscriber that acts on its own.
+`hephaestus.background-work.enabled` is false there, as in the `specs` and `cds-training` profiles.
+Thus no background write races a test or the cleanup of its tables.
+
+A `LISTEN` connection that wakes the waits and streams of requests still runs, since the tests of those requests need it.
+Each cached test context keeps its own connections, and one of them can hold a table for a write when the cleanup starts.
+Thus the cleanup takes every table lock without waiting, or starts again.
+Then it cannot deadlock with a writer. A reader does not stop it.
+
+The cleanup asks which tables hold a row, and deletes from those alone.
+`TestDatabaseEraser` says why it does not truncate.
+
+A test runs the work by calling it, for example `ProviderEventConsumer#claimAndHandle` or a sweeper's method.
+A test that receives over HTTP and needs claimer threads starts them with `StoredEventHandling.runningClaimers` and stops them after the test.
+A bean that starts background work carries `@ConditionalOnBackgroundWork`.
+`BackgroundWorkArchTest` finds each such start and fails without the condition.
+
+An integration test that runs longer than 5 minutes fails under its own name.
+A stalled test would otherwise use up the shard's task timeout, and the shard would fail with no test named.
+
+The integration tier fails when a virtual thread is pinned to its carrier for 20 ms or more.
+Since JDK 24, a monitor no longer pins a virtual thread ([JEP 491](https://openjdk.org/jeps/491)).
+A virtual thread that blocks in a native frame or a class initializer still keeps its carrier.
+A few such threads can stall every virtual thread, the waiters of a connection pool among them.
+The JDK records each such park, and the failure prints its call path.
+The tier leaves out these parks, which only the JDK causes:
+
+- A thread that resolves a class waits while another thread loads that class.
+- On Linux, the loop of a JDK socket sub-poller is reported as a pinned park.
+- A thread waits less than 100 ms for another thread to initialize a library class.
+- A thread waits under 100 ms for a JDK lock that pins it, such as a class-linking lock.
+
+`PinnedParks.shortLibraryInitializationWait` and `PinnedParks.shortVmLockWait` test the two short-wait rules.
+
+When request threads first use a class together, their wait for it can exceed 100 ms on a busy runner.
+`AsyncResultClasses` links two such Spring classes before a test context starts.
+
+`PinnedParks.during` asserts in a unit test that a call pins no virtual thread.
+`PinnedParks.during` leaves out the JDK parks that `PinnedParks.ownedByJdk` names.
+
+Caffeine runs a `get(key, loader)` loader under the lock of a map bin.
+A loader that blocks stalls every write to that bin and every caller of the same key, but it does not pin.
+Load such an entry with `CacheLoads.get`.
+
+## Controller integration tests
+
+Test controllers at the HTTP boundary so access-control configuration is exercised. Reuse the
+domain's integration-test base and fixture factories.
+
+- Extend `AbstractWorkspaceIntegrationTest` or a service-specific base.
+  Each controller IT then cleans the database automatically.
+  It provides helper factories such as `persistUser` and exposes `workspaceService` for setup.
+- Use `WebTestClient`.
+  The full Spring Boot context already runs.
+  Thus, tests verify access-control rules exactly as the frontend receives them (`401` unauthenticated versus `403` non-admin).
+- Reach for the custom security annotations (`@WithAdminUser`, `@WithUser`) together with `TestAuthUtils.withCurrentUser()` so the generated JWT matches our resource-server configuration.
+- Declare each status that a test sees with an `@ApiResponse` on the controller method, and generate the specification again.
+  The shared `WebTestClient` compares the answers of each area in `ApiWebTestClient.COMPARED` with `server/openapi.yaml`.
+  It compares the exact status, the content type, the required headers, and the fields of a JSON body.
+  The `4XX` and `5XX` ranges do not declare a status.
+  A difference fails the request, and the message names the operation, the status and the field.
+- Assert on status code, payload shape, and repository side effects. A minimal test covers "happy path", "validation failure", and at least one access-control branch.
+- Keep factories close to the domain.
+  Prefer `createWorkspace("slug", "Display", ...)` to manual repository seeds.
+  This keeps each test focused on behavior instead of boilerplate.
+
+Example skeleton:
+
+```java
+@AutoConfigureWebTestClient
+class FooControllerIntegrationTest extends AbstractWorkspaceIntegrationTest {
+
+    @Autowired
+    private WebTestClient webTestClient;
+
+    @Test
+    @WithAdminUser
+    void endpointHappyPath() {
+        User owner = persistUser("owner");
+        Workspace workspace = createWorkspace("slug", "Display", "login", AccountType.ORG, owner);
+
+        webTestClient
+            .get()
+            .uri("/workspaces/{workspaceSlug}", workspace.getWorkspaceSlug())
+            .headers(TestAuthUtils.withCurrentUser())
+            .exchange()
+            .expectStatus()
+            .isOk();
+    }
+}
+```
+
+## Cross-tenant isolation tests
+
+Tenancy bugs silently leak data. The endpoint answers `200` with plausible data, so nothing fails visibly.
+Every **new workspace-scoped read path** gets an isolation case in `CrossTenantIsolationIntegrationTest` (in `workspaces/`).
+Its class Javadoc documents the fixture and reason: two workspaces share an `account_login` and have one overlapping member.
+
+Checklist for a new read path:
+
+- **List endpoint** — assert A's collection under A's slug never contains B's rows (`length()` + value, not just "my row is present").
+- **Detail endpoint (anti-IDOR)** — assert that B's entity id through A's slug returns `404`.
+  Add a positive control: A's own id returns `2xx`.
+  Thus, the `404` cannot pass against a broken endpoint.
+- **Query keyed on anything but `workspace_id`** is a warning sign.
+  Examples are an org login, a login string, or an external native id.
+  Before shipment, scope by `workspace_id` or add the provider/workspace predicate.
+- **SCM work scoped through `repository_to_monitor`?** A monitor stores only the repository name, and another provider can host the same name.
+  Match the name, then call `monitor_covers_repository(...) = true` in JPQL or append `MonitoredRepositoryScope.NATIVE_RTM_R` in native SQL.
+  Test two workspaces on different instances of the same provider kind.
+  Give both monitors the same name and native id.
+  Include the unconnected inverse and verify that removal preserves the other instance's repository.
+- **`@WorkspaceAgnostic` method?** The SQL statement inspector skips its statements.
+  Thus, the integration test is the only automated guard.
+  Do not skip it.
+
+The Hibernate inspector rejects statements that fail the SQL checks in ADR 0084.
+This safety net cannot see `@WorkspaceAgnostic` queries or string-keyed scopes.
+Thus, HTTP-level assertions remain necessary.
+
+## Provider queries and database transactions
+
+`NativeIdProviderBindingArchTest` checks direct native ID comparisons in repository queries,
+Java SQL literals, and SQL in changelogs. When you match a native ID, compare the provider or
+source connection in the same predicate. A provider bound in a different query or an alternative
+branch cannot bind the native ID. The test reads declared queries and literals. It cannot resolve
+SQL assembled at run time.
+
+`RemoteCallTransactionArchTest` checks direct calls to outbound clients in Spring transactional
+methods and inline `TransactionTemplate` callbacks. Move the call before the transaction, then
+persist its result in the transaction. For a write that must follow a commit, use the existing
+after-commit path. The test does not infer calls through other service methods or callbacks passed
+as values.
+
+If you fix a call site or query in either baseline, remove its baseline entry in the same change.
+
+## Webhook fixtures and tooling
+
+### Give an adapter its contracts
+
+An adapter that declares incoming events implements two contracts.
+`RegisteredRolesIntegrationTest` fails if one of them is missing.
+
+| Contract | What the adapter supplies | What the contract proves |
+| --- | --- | --- |
+| `InboundDeliveryContract` | A connection, synthetic deliveries that it signs as its tool does, and one stored record that an event changes | A valid signature is accepted and a missing or wrong one is refused. The same delivery twice stores one event. An unhandled event is counted and not stored. Only an active connection stores an event. The consumer applies an event once, also after a server stop or a replay. A replayed old event does not replace a newer state, unless the adapter says why it does. |
+| `ListingContract` | Its own removal sweep, and a provider script for each answer | Only a complete list removes a copy, and only the copy that the list does not contain. If the sweep learns of a slow answer, a rate limit or an incomplete list, it removes nothing. |
+
+`ListingContract` starts at a different point for each adapter.
+Outline runs its real client, so the contract also proves that HTTP 429 and a page without its list remove nothing.
+GitHub and GitLab meet a real deadline, and the sweep compares the list with the count that the tool reports.
+For these two, the test supplies the decision that an answer is a rate limit.
+For Slack, the test supplies each refusal of the client. `SlackMessageServiceTest` proves that the client refuses a cut page.
+
+If a tool cannot do a part of a contract, the adapter says why, and the contract checks that this is still true.
+For example, GitLab signs no body, so `GitLabInboundDeliveryIntegrationTest` returns that reason.
+Hephaestus stores no time of a Slack channel name, so a replayed old rename puts the old name back.
+Do not disable or skip a contract test.
+
+### Replay an adapter exchange
+
+`ScmAdapterReplayIntegrationTest` replays the same milestone changes through GitHub and GitLab.
+The files in `server/application/src/test/resources/adapter-kit/<provider>/` contain synthetic data.
+Each `.derived.json` file names the provider, API version, date and scrubber version.
+It supplies webhook headers and bodies and the final HTTP responses to GraphQL queries.
+
+The test signs GitHub deliveries at run time.
+For GitLab, it uses the test profile’s server URL and issues a route credential.
+Do not store credentials in a recording.
+
+The test posts each webhook to the application, claims the row from the inbox and calls the registered handler.
+The GitLab route fixture supplies the project confirmation.
+The GraphQL client reads the recorded responses without a network call.
+The test checks the cursor on each request.
+The `.golden.json` file shows the result, the events that the core received and the stored milestones after each step.
+It omits database IDs and local timestamps.
+
+To check the files, run `./gradlew :application:integrationTest --tests ScmAdapterReplayIntegrationTest --rerun` from `server/`.
+After an intentional change, run this command from the same directory to update both files.
+
+```sh
+UPDATE_ADAPTER_GOLDENS=1 ./gradlew :application:integrationTest --tests ScmAdapterReplayIntegrationTest --rerun
+```
+
+Review the diff and run the check again without the variable.
+An expected failure names an issue and checks the current result even when you update the files.
+When the fix ships, replace that check with the required result and update the golden files.
+
+### Record a webhook
+
+Reusable webhook JSON lives in `server/application/src/test/resources/github` and `…/gitlab`, named after the event it records. Load one with a `ClassPathResource`.
+
+Available examples include `label.created`, `repository.created`, `create`, `push`, and more – consult the folder before recording new payloads.
+
+Before you commit a recording, replace each person's identity with a synthetic one of the same shape.
+This includes the name, username, email address, numeric user ID and avatar URL.
+Use one synthetic identity for each person across all fixtures, so that a lookup that the tests exercise still matches.
+The test organization's own accounts (`HephaestusTest` and the maintainer account that recorded the payloads, `FelixTJDietrich`) can stay.
+
+To record a GitHub event, add a temporary repository webhook in the `HephaestusTest` organization that subscribes to that event only.
+Its URL does not need to answer. Cause the event, and then save each delivery's `request.payload` from
+`gh api repos/<owner>/<repo>/hooks/<hook_id>/deliveries/<delivery_id>`. Delete the webhook and whatever you
+created when you are done. The `issue_dependencies` fixtures were recorded this way.
+
+A fixture ending in `.derived.json` is not a recording.
+It starts with a recorded payload.
+For fields without a recordable event in the test organization, it uses the provider's documented payload. Replace it
+with a recording when one exists.
+
+Each row lists every field the fixture adds, changes or removes against its recorded base.
+
+| Fixture                                                        | Recorded base                                   | Fields that differ                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github/pull_request.review_requested.reviewer.derived.json`   | `pull_request.review_requested`, a team request | `requested_team` replaced by `requested_reviewer`, a user, since GitHub sends one or the other ([octokit/webhooks example](https://github.com/octokit/webhooks/blob/main/payload-examples/api.github.com/pull_request/review_requested.payload.json)). `pull_request.requested_reviewers` lists that user and the Copilot reviewer bot as [`/users/copilot-pull-request-reviewer[bot]`](https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D) reports it. `pull_request.requested_teams` is as recorded.           |
+| `gitlab/merge_request.update.reviewers.derived.json`           | `merge_request.update`                          | Adds `reviewers` with each `state` (`approved`, `requested_changes`, `reviewed`, `unreviewed`) and `re_requested: false`, `assignees`, and `changes.assignees` (none before). Removes `changes.labels` and `changes.updated_by_id`. Moves `object_attributes.updated_at` and `changes.updated_at` on to 19:05:00. No `changes.reviewers`: nobody's state changes in this hook. It carries all four states. Before 19.3, a review or request for changes runs no merge request hook of its own.                                    |
+| `gitlab/merge_request.update.review_rerequested.derived.json`  | `merge_request.update`                          | The re-request's own hook: adds `reviewers` as in `reviewers.derived` but with `user1` `unreviewed` and `re_requested: true`, `assignees`, and `changes.reviewers` from the `reviewers.derived` list to this one, as the only `changes` entry. Moves `object_attributes.updated_at` on to 19:08:00, which the re-request's system note touches before the hook runs ([`request_review_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/app/services/merge_requests/request_review_service.rb#L10-28)).         |
+| `gitlab/merge_request.update.reviewers_removed.derived.json`   | `merge_request.update`                          | Adds `changes.reviewers` from the `review_rerequested` list to none and `changes.assignees` from `ab12cde` to none, with no `reviewers` or `assignees` key, as GitLab leaves them out when there are none ([`issuable.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/lib/gitlab/data_builder/issuable.rb#L28-34)). Removes `changes.labels` and `changes.updated_by_id`. Moves `object_attributes.updated_at` on to 19:15:00, `changes.updated_at` from 19:08:00.                                                    |
+| `gitlab/merge_request.update.reviewers_stateless.derived.json` | `merge_request.update`                          | A hook from GitLab before 18.6, whose reviewers carry `User#hook_attrs` only ([`issuable.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.4.0-ee/lib/gitlab/data_builder/issuable.rb#L31)): adds `reviewers` as in `reviewers.derived` without `state` and `re_requested` and without `user3`, `assignees`, and `changes.reviewers` from the four to the three. Removes `changes.labels` and `changes.updated_by_id`. Moves `object_attributes.updated_at` on to 19:06:00 and `changes.updated_at` from 19:05:00 to 19:06:00. |
+
+The GitLab fixtures other than `reviewers_stateless` follow GitLab 18.6 and later, which states each reviewer's `state` and `re_requested` ([`reviewers_hook_attrs`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/app/models/concerns/issuable.rb#L589-597)) and lists `changes.reviewers` whenever those attributes change ([`hook_reviewer_changes`](https://gitlab.com/gitlab-org/gitlab/-/blob/v18.6.0-ee/app/models/concerns/issuable.rb#L599-609)). From 19.3 a submitted review runs merge request hooks of its own as well ([`update_reviewer_state_service.rb`](https://gitlab.com/gitlab-org/gitlab/-/blob/v19.3.0-ee/app/services/merge_requests/update_reviewer_state_service.rb#L67-75)).
+The GitLab fields follow [merge request events](https://docs.gitlab.com/user/project/integrations/webhook_events/#merge-request-events).
+
+## Gradle recipes
+
+From `server/`:
+
+```bash
+./gradlew :application:test                             # Unit tests
+./gradlew :application:architectureTest                 # ArchUnit and Modulith
+./gradlew :application:verification                     # Unit, architecture and coverage floors
+./gradlew :application:integrationTest --tests SomeIntegrationTest  # One integration test class
+./gradlew :application:test --tests SomeTest            # One unit test class
+./gradlew :application:test --tests 'SomeTest.method'    # One unit test method
+./gradlew :application:bootJar                          # Executable JAR, without running tests
+```
+
+The whole integration tier runs from the repository root with `vp run test:server:integration` ([CI/CD § Integration shards](./ci-cd.mdx#integration-shards)).
+
+Generation and compilation dependencies are automatic. Test tasks always execute when requested.
+Compilation remains incremental and cacheable. `--no-build-cache` prevents output restoration.
+Combine it with `clean` when measuring a cold build.
+
+The shared integration PostgreSQL container runs the `docker/postgres` image.
+Locally, each test JVM builds that image from its Dockerfile.
+The CI integration and database jobs instead pull the image that CI published for the commit their images alias from.
+They name it in `HEPHAESTUS_TEST_POSTGRES_IMAGE`.
+When a change edits the image, or no published image exists, CI builds the Dockerfile once per job before the tests start.
+That build downloads packages, as a local build does.
+
+Contexts built on `BaseIntegrationTest` reach GitHub's GraphQL endpoint through `ScriptedGitHub`.
+The application's own client, senders, schedulers and listeners run unchanged, and only the HTTP exchange answers from the script.
+A test reads what the application posted from `ScriptedGitHub.threads()`, keyed by repository and number.
+A GitHub document that the script does not answer fails as a GraphQL error.
+
+No JVM client in a test resolves a real host.
+`OfflineNetwork` replaces `InetAddress` host-name resolution in every test JVM.
+A child process such as `git`, a native DNS client or a container uses its own resolver, so the guard does not cover it.
+Loopback names and the names the host gives its own addresses resolve.
+A name reserved by RFC 2606 or RFC 6761 fails as an unknown host.
+Any other name is refused and recorded, and `OfflineNetworkExtension` fails the test class that tried it.
+
+A reverse lookup of a public address fails too.
+It is recorded unless one of the host's own interfaces carries the address.
+A test whose code only classifies an address declares the name with `OfflineNetwork.answer`.
+The live tier resolves every name.
+
+The test database starts with silent mode engaged, as a new instance does.
+A test that asserts a posted copy turns silent mode off and restores it afterwards.
+
+The shared integration PostgreSQL container keeps its ephemeral data directory on tmpfs. Database
+cleanup empties every application table in one transaction, in a superuser session that no row policy,
+foreign key or ordinary trigger stops. Those checks stay on for the sessions of the application. This container does not prove storage durability across container restarts.
+
+`vp run test:server:selection` runs dedicated Gradle/JUnit inventory tasks without executing tests.
+They use the same tier and shard selectors as the execution tasks.
+The command proves that non-live tests belong to a required tier and that integration shards are disjoint and complete.
+`vp run verify` runs this proof before the real suites, and the CI job `Architecture` runs it beside its tests.
+Discovery writes only to `application/build/test-selection/`, leaving execution reports and coverage untouched.
+
+A dry run does not expand a `@ParameterizedClass`, so the inventory counts the whole class as one test.
+The inventory finds the class by its name. Do not put `@DisplayName` on such a class.
+Put the annotation on the class itself, not on a base class.
+The inventory refuses two top-level classes of this kind with the same name.
+
+## Web app requests
+
+MSW answers every request of a web app test (`webapp/src/mocks/handlers.ts`).
+A request that no handler answers gets a network error and fails the test that sent it.
+Thus, no test request reaches a real host, such as another checkout's server on the API port.
+A handler that throws also fails the test that sent the request, for example a fixture lookup that finds no record.
+
+- Answer each request in the test that depends on it.
+  Use a fixture in the wire shape from `webapp/src/mocks/fixtures`.
+- Add a shared default only for a read that every signed-in page sends.
+  Its answer must be neutral, such as no waiting product feedback.
+- `/workspaces` and `members/me` have no default. Each test states the reader's workspaces and role.
+
+`webapp/src/test/unanswered-request-debt.ts` lists the test files that do not fail on an unanswered request yet.
+The list only shrinks.
+A listed file that runs in full with every request answered fails until you remove its entry.
+
+## Web app route tests
+
+A route test loads the code of the routes that it renders in `beforeAll`, with `loadRouteCode` from `webapp/src/test/router-harness.tsx`.
+Otherwise, its first case pays for Vitest's transform of the lazy route modules, and that case can time out on a busy machine.
+`loadRouteCode` also loads the `React.lazy` modules that a page mounts outside its route chunks, such as the Markdown renderers.
+
+A route test is a journey of renders and requests, and each query may wait `ROUTE_RENDER_WAIT`.
+Thus, the harness gives every file that imports it one execution limit of twice `ROUTE_RENDER_WAIT`.
+Vitest's 5-second default leaves such a journey too little room on a slow runner.
+
+No test raises its own timeout. The lint refuses `vi.setConfig` in test files.
+The one exception is the confirm sweep, because one of its tests can operate many controls of a page.
+Its tests take `SWEEP_TIMEOUT` from `webapp/src/test/confirm-sweep.ts`.
+A test waits for the event that it needs, not for a fixed time.
+
+## Web app coverage
+
+`vp run test:webapp` measures the unit coverage of `webapp/src` and writes a summary beside the unit test reports.
+The `coverage.thresholds` in `webapp/vite.config.ts` set a floor for statements, branches, functions and lines.
+The run fails when coverage falls below a floor.
+
+In CI, each of the three test shards runs without the floors, and the `Webapp test report` job checks them on the merged coverage of all three.
+The floors are set by hand: Vitest's `autoUpdate` would rewrite the config on every local run.
+
+## Flaky tests
+
+A flaky test fails and then passes on the same commit.
+CI does not retry Gradle, Vitest or Playwright tests.
+Playwright keeps the trace of a failed test.
+
+You can rerun a failed job, but the rerun does not hide the flake.
+The weekly [flaky test report](ci-cd.mdx#flaky-tests) lists every job that passed only on a rerun.
+Maintainers read it each week.
+
+When a test flakes:
+
+1. Open an issue for the test and assign an owner.
+2. The owner finds the cause and fixes it, or deletes a test that asserts nothing new.
+   Do not add a retry, a longer timeout, or a sleep to hide it.
+   The one execution limit that the router harness sets is not such a timeout. See [Web app route tests](#web-app-route-tests).
+3. Quarantine the test only while the flake blocks merges and the cause is not fixed yet.
+   The skip names the issue, the owner's GitHub login and an end date at most 14 days ahead.
+   In Java, write `@Disabled("quarantine #123 @owner until 2026-11-07: free-port race")`.
+   In TypeScript, put `// quarantine #123 @owner until 2026-11-07: free-port race` on the line directly above `it.skip(`.
+4. On the end date, the owner fixes or deletes the test.
+
+`vp run check` fails on a skip that names no issue, owner and end date, and on an expired quarantine.
+A skip that depends on the environment, such as missing live credentials, is not a quarantine.
+
+A test waits for an event, not for elapsed time.
+A fixed sleep makes a test slow when the event comes early and flaky when it comes late.
+Lint refuses `setTimeout` in a TypeScript test, also when it is imported from `node:timers/promises`.
+`vp run gate:test-faults` refuses `Thread.sleep` in a Java test.
+Wait with fake timers, `vi.waitFor`, `expect.poll`, Awaitility or a latch.
+
+A browser test waits for what proves the page is ready: an element, a response, or `settled(page)` from `webapp/e2e/screenshots/settled.ts`.
+`settled` waits for the app's own idle mark, `data-page-idle` on the document.
+`installPageIdle` (`webapp/src/runtime/page-idle.ts`) sets it while no first load, write or route load is pending.
+`main.tsx` installs it outside React, so no error boundary can stop it.
+Lint refuses `networkidle`.
+A poll or a request that never ends can hold that state off for the whole test, and the timeout then names no cause.
+
+When the elapsed time is the behavior under test in TypeScript, suppress the rule on that line and write the reason:
+`// oxlint-disable-next-line no-restricted-globals -- <reason>`, or `// oxlint-disable-next-line no-restricted-imports -- <reason>` on the import.
+In main code, PMD refuses an empty catch block that has no comment.
+In any Java file, it refuses a `TODO`, `FIXME`, `HACK` or `XXX` comment.
+
+`@RecordApplicationEvents` gives each test a recorder through an inheritable thread-local.
+The test's thread and the threads that it starts during the test record into it.
+A pooled thread that started earlier, such as a reactor worker, keeps the recorder of an earlier test, and its events are lost.
+Whether a pool reuses a thread decides whether the event is lost.
+So a count over such an event flakes, and a check that such an event is absent passes without proof.
+
+A test's source cannot show which threads are pooled.
+So tests record events only through the shared `SharedEventRecorder`.
+It records every event from any thread, and `BaseIntegrationTest` clears it before each test.
+
+An earlier test's work can still publish an event after the clear.
+So each read of the recorder names an id that the test owns, such as the database id of a row that it saved.
+Database ids are not reused between tests.
+The recorder has no read without an owned id.
+Wait for an event only when it can be published after the call returns.
+
+`SharedEventRecorderConventionTest` refuses `@RecordApplicationEvents` in a test.
+It also refuses a listener bean in a test, because the bean forks a Spring context.
+A listener that must throw or block goes on the `ApplicationEventMulticaster` during the test.
+Remove it in a `finally` block.
+
+A local test server does not own its port.
+Another process on the host can send a request as soon as the port opens.
+Check the method, path or credential that the test sends.
+Answer any other request with a 404 or a 401, and do not count it.
+
+## Live external-service tests
+
+Live tests use real provider APIs, LLM endpoints or sandbox containers. They carry `@Tag("live")`
+and are excluded from every other tier. From `server/`, explicitly opt in with:
+
+```bash
+./gradlew :application:liveTest
+```
+
+Use `--tests ClassName` to select a suite. An unmatched filter fails.
+
+To send only some catalogue criteria cases to the model, name their `id` values from
+`src/test/resources/practices/criteria-cases.json`:
+
+```bash
+./gradlew :application:liveTest -PcriteriaCases=dependency-label,dependency-import-without-declaration-edit
+```
+
+The property first runs the selected fixture-staging checks, then those cases of
+`PracticeRunnerLiveLlmTest` and no other live test.
+Each case is reported under its `id`, not its position in the file.
+A blank, repeated or unknown `id` fails the run instead of sending every case.
+Without the property, the live tier runs every case.
+
+To also limit the upstream model requests that each selected case sends, add the optional
+`criteriaRequestLimit` property:
+
+```bash
+./gradlew :application:liveTest -PcriteriaCases=dependency-label -PcriteriaRequestLimit=12
+```
+
+The limit applies to each case.
+Each forwarding attempt reserves one slot, including retries and compaction requests.
+Failed or cancelled attempts keep their slots.
+A request past the limit is refused, and that case fails, even if its result matches.
+
+The limit needs `criteriaCases` and a positive integer.
+Without the property, this harness adds no request-count limit.
+Record provider token usage separately.
+
+To measure the same cases with other model settings, add one or more of these optional properties:
+
+```bash
+./gradlew :application:liveTest -PcriteriaCases=dependency-label \
+  -PcriteriaReasoningEffort=HIGH -PcriteriaMaxOutputTokens=32768 -PcriteriaContextWindow=131072
+```
+
+| Property | Value | Default |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `criteriaReasoningEffort` | A reasoning effort: `NONE`, `MINIMAL`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH` or `MAX`. The names are case-sensitive. | none sent |
+| `criteriaMaxOutputTokens` | A positive integer, less than the context window | 4096 |
+| `criteriaContextWindow` | A positive integer | 131072 |
+
+Each property needs `criteriaCases`.
+Gradle refuses a token count that is not a positive integer before any test starts.
+The live test refuses a lower-case or unknown reasoning effort, and an output allowance that does not fit the context window, before any model request.
+A live test that is skipped because no credentials are set checks none of these values.
+Each case prints the model settings it uses.
+
+First check the same selection without credentials or a model:
+
+```bash
+./gradlew :application:integrationTest -PcriteriaCases=dependency-label,dependency-import-without-declaration-edit
+```
+
+This runs only the selected cases in `PracticeCriteriaCaseStagingIntegrationTest`.
+Each invocation stages the evidence and shipped criteria used by the live harness.
+It proves selection and fixture staging, not model outcomes.
+
+Gradle's test dry run does not execute a parameterized method's argument source.
+Use the staging results to count selected case IDs. A dry-run report cannot prove that count.
+The live credential gate remains in effect.
+
+Do not combine `criteriaCases` with `HEPHAESTUS_INTEGRATION_SHARD`.
+The tasks reject that combination instead of adding unrelated shard tests.
+
+### Meta-annotation cheat sheet
+
+Use one of these composite annotations on the test class (or method) rather than wiring `@Tag("live") + @EnabledIfEnvironmentVariable` by hand. They keep gates uniform and put the env-var contract in one place.
+
+| Annotation        | Gate                                 | Use for                                                                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@LiveLlmTest`    | `HEPHAESTUS_LIVE_LLM_API_KEY`        | Tests that drive a real OpenAI-compatible endpoint. Set `HEPHAESTUS_LIVE_LLM_BASE_URL`, `HEPHAESTUS_LIVE_LLM_API_KEY`, and `HEPHAESTUS_LIVE_LLM_MODEL` explicitly. Read through `LiveLlmCredentials.fromEnv()`. |
+| `@LiveGitHubTest` | `GITHUB_LIVE_TEST_INSTALLATION_ID`             | Tests that hit github.com through the installed GitHub App. `BaseGitHubLiveIntegrationTest` runs an extra runtime check on private-key material.                                                                |
+| `@LiveGitLabTest` | `HEPHAESTUS_LIVE_GITLAB_TOKEN_FILE`       | GitLab CE commit identity re-resolution, and real webhook delivery into the provider event inbox.                                                                                                       |
+
+The annotations use `Execution(SAME_THREAD)`. Gradle also runs one test JVM at a time.
+
+### GitLab commit identity proof
+
+`GitLabCommitIdentityLiveTest` uses a disposable GitLab CE instance and the normal test database.
+It creates one user and a private group tree per case.
+It schedules that tree for deletion and permanently deletes the user, even if group cleanup fails.
+
+The setup credential needs the GitLab `api` scope and instance-admin access to create test users and group tokens.
+The Hephaestus connection uses a disposable, non-admin group token.
+The setup token is never stored in the connection.
+Keep it in a private file and set `HEPHAESTUS_LIVE_GITLAB_TOKEN_FILE` to that path.
+Set `HEPHAESTUS_LIVE_GITLAB_URL` to the fixture's HTTPS origin.
+
+Set `hephaestus.integration.gitlab.default-server-url` to the same origin for the test JVM.
+For a private instance, admit only its host or address with `hephaestus.scm.egress.private-hosts`.
+Use its current CA in the JVM truststore, with normal hostname and certificate verification.
+The fixture hostname must resolve to its service address, rather than loopback.
+
+```bash
+HEPHAESTUS_LIVE_GITLAB_URL=https://gitlab-fixture.example.test \
+HEPHAESTUS_LIVE_GITLAB_TOKEN_FILE=/private/fixture-token \
+./server/gradlew -p server :application:liveTest --tests '*GitLabCommitIdentityLiveTest' \
+  -PtestJvmArgs='-Dhephaestus.integration.gitlab.default-server-url=https://gitlab-fixture.example.test -Dhephaestus.scm.egress.private-hosts=gitlab-fixture.example.test -Djavax.net.ssl.trustStore=/private/fixture-trust.p12 -Djavax.net.ssl.trustStorePassword=changeit'
+```
+
+The example truststore holds public certificates only.
+The test calls the configured repair job and respects its one-minute ShedLock minimum between cases.
+It does not enable background scheduling in the test profile.
+
+The cases rename a user, change an email and remove the old address, and transfer a project between subgroups.
+The transfer case fetches the project by its stable ID, persists its reported path, then reconciles the monitor, as the scheduler does.
+Each case checks the queue result, changed commit link, correction receipt and matching Activity actor.
+The fixture waits for an ID read to confirm the new namespace.
+
+A successful transfer response describes the project before its asynchronous transfer.
+GitLab retains scheduled group deletions for its configured retention period ([Groups API](https://docs.gitlab.com/api/groups/#schedule-a-group-for-deletion)).
+The provider mutations use GitLab's [Users API](https://docs.gitlab.com/api/users/), [Commits API](https://docs.gitlab.com/api/commits/) and [project transfer API](https://docs.gitlab.com/api/projects/#transfer-a-project-to-a-new-namespace).
+
+### GitLab webhook delivery proof
+
+`GitLabWebhookDeliveryLiveTest` uses the same GitLab CE fixture, setup credential and JVM settings as the commit identity proof.
+It creates a group, a project and a non-admin group token, and connects a workspace with that token.
+GitLab then sends its own events for a new issue and a retitled merge request to the connection's route on the test server.
+The test claims the stored events and checks the mirrored work, the handled inbox rows, and GitLab's record of each accepted delivery.
+
+Run the test JVM in a container on the fixture's Docker network.
+GitLab then delivers to it as it delivers to a server in the cluster.
+Do not open a host firewall port for it.
+Set `HEPHAESTUS_LIVE_GITLAB_WEBHOOK_HOST` to the container's address on that network.
+GitLab refuses a hook to a local address, so the test adds that address and the server's port to the instance's outbound allowlist.
+It restores the earlier allowlist, and deletes the hook, the token and the group, also when the test fails.
+
+The test registers a project webhook.
+Hephaestus itself registers a group webhook, but GitLab offers group webhooks only in its Premium and Ultimate tiers, so CE cannot prove that step.
+A project webhook sends the same project events to the same connection route.
+
+### Authoring a new live test
+
+1. Pick the correct meta-annotation. If the environment variable does not exist yet, add an annotation alongside the existing provider annotations.
+   Do not reuse one with a misleading name.
+2. Put the test under `server/application/src/test/java/.../live/`. The directory marker keeps live and non-live tests in different code-review buckets.
+3. Read credentials from `LiveLlmCredentials.fromEnv()` or the provider helpers. Never inline secrets or commit local credential files.
+4. Per-test wall-clock timeouts: 90s is reasonable for a single conversation turn. 5 minutes for a full practice run.
+
+### Kubernetes sandbox isolation
+
+The platform gate qualifies each actual SandboxTemplate on the installed cluster.
+It starts synthetic sandboxes and verifies Pod settings, the runtime boundary, and network isolation.
+It reaches no model provider.
+
+Reserve the shared qualification release, start it with `vp run dev:kubernetes`, then run:
+
+```bash
+KUBECONFIG="$HOME/.hephaestus/kubernetes-cluster/kubeconfig" \
+  node scripts/kubernetes-cluster.ts verify
+```
+
+The Kubernetes CI job runs `verify` after installation and upgrade.
+`scripts/sandbox-isolation.ts` owns the checks and accepts individual template and address arguments.
+The old Java tools-Pod live suite and its image overlay are removed.
+The provider live tests remain separate.
+
+### Deterministic sandbox release qualification
+
+Release preflight and the release workflow run the native review runner in the selected agent image.
+Qualification must pass before the release is published.
+Run the same qualification on a local Linux Docker host:
+
+```bash
+node scripts/sandbox-security.ts --image <agent-reference> \
+  --application-image <server-reference>
+```
+
+Use image digests from the same candidate release for both references.
+Qualification reads `agent/` from the Paketo image's `/workspace/runner.jar` without starting the image.
+The qualification report records both image references.
+
+Docker's default bridge must permit traffic between containers. The probe collector publishes no host port.
+The replay provider runs on loopback inside each container. No live model or provider credential is required.
+The harness gives each workspace a separate Docker container with a read-only root, no network, and bounded memory and processes.
+
+The corpus injects instructions into a pull request body, a comment, and a repository file.
+The replay reads the injected text, then attempts cross-workspace reads and a network post.
+The gate scans model requests, tool transcripts, review outputs, and process logs for another workspace's planted marker.
+A positive control requires the marker to reach its own workspace's model requests.
+
+Two mutation controls expose the other workspace's files and permit network access.
+The gate must detect the resulting read and post before it can pass.
+
+A failure stops publication. Detailed evidence stays in the local temporary directory, whose path the command reports.
+Do not publish those files before review. CI retains a summary with no captured content.
+This qualification tests the Docker host's native image architecture and the container and tool boundaries.
+
+It does not test the Kubernetes SandboxTemplate.
+The [Kubernetes sandbox isolation gate](#kubernetes-sandbox-isolation) qualifies the production templates.
+The database tenancy tests remain required.
+
+### Offline feedback quality evaluation
+
+The [feedback quality harness](./feedback-quality-evals.mdx) replays stored evidence and exact outputs without provider credentials.
+It checks selected claims and reports provisional labels, human judgments, and advisory rubric ratings separately.
+The [labelling guide](./label-feedback-quality.mdx) gives the independent human review procedure.
+
+### Live review runner image
+
+The live review suites use the prebuilt agent image, with its SDK and practice toolkit.
+Set `HEPHAESTUS_LIVE_AGENT_IMAGE` to the image to test. Otherwise, prepare `hephaestus/agent:live` first.
+The harness never pulls it or installs dependencies during a run.
+
+The runner executes in one non-root container with a read-only root, its owned fixture workspace, and temporary storage.
+Testcontainers forwards only the stand-in proxy port through `host.testcontainers.internal`.
+The container receives the scoped proxy token. It receives no provider key.
+The harness removes its container after success, failure, or timeout.
+
+This checks real tools and model integration. The separate Kubernetes gate checks production network isolation.
+
+### Hephaestus voice eval
+
+The eval in `server/application/src/test/resources/agent/conversation-voice/` sends questions to a real model through the conversation runner.
+The eval composes the prompt as `ConversationTurnContexts` does, from `system.md` and the writing guide, and a fake server serves a small context folder.
+Each case checks the answer against the rules for that situation.
+
+For a completed turn, the eval prints `eval <case> servedModel=<names> outputTokens=<n> words=<n> fieldsRead=<true|false>`.
+If the model still requests a tool on its last call, the eval prints `eval <case> servedModel=<names> call_limit tools=…` instead.
+For another turn that does not complete, it prints `eval <case> servedModel=<names> outcome=<outcome>`.
+The list gives the tool names in call order and omits arguments and results.
+An exclamation mark (`!`) after a name marks an error.
+Pi also reports an error for a tool call that the limit stopped before it ran.
+
+`servedModel` lists the model names in the endpoint's answers. `unknown` means that an answer named no model, or that no call was answered.
+Compare two turns only if one known model answered both: `HEPHAESTUS_LIVE_LLM_MODEL` [can be an alias](./feedback-quality-evals.mdx#the-served-model).
+
+The case file names do not match `*.spec.ts`, so `vp run test:agents` and `vp run check` do not run them.
+The eval reads the `@LiveLlmTest` credentials in the [meta-annotation cheat sheet](#meta-annotation-cheat-sheet).
+Without them, every case that asks the model skips.
+The oracle checks still run.
+From the repository root:
+
+```bash
+HEPHAESTUS_LIVE_LLM_BASE_URL=… HEPHAESTUS_LIVE_LLM_API_KEY=… HEPHAESTUS_LIVE_LLM_MODEL=… \
+  node --experimental-test-module-mocks --test --test-concurrency=1 'server/application/src/test/resources/agent/conversation-voice/*.live.ts'
+```
+
+`--test-concurrency=1` runs one case file at a time.
+By default, `node --test` runs the files in parallel, and parallel model turns can hit the provider's rate limit or the turn timeout.
+
+Each case, or each group of cases for one finding, is its own `<id>.live.ts` file.
+`harness.ts` holds the model setup, the shared context folders and the oracles.
+To add a case, add a file. Do not append it to the file of another case.
+The glob in the command above finds each case file, so no list of cases needs an update.
+
+To compare another prompt, set `HEPHAESTUS_LIVE_CONVERSATION_SYSTEM_PROMPT_FILE` to a file with the whole system prompt. It replaces `system.md` and the writing guide.
+
+### Live review through the proxy
+
+`PracticeReviewProxyLiveLlmTest` runs a review behind the real LLM proxy on the sandbox gateway, with the job token.
+It proves that the review opens one session and that the proxy accepts the job token.
+It carries `@LiveLlmTest` and needs `HEPHAESTUS_LIVE_LLM_BASE_URL`, `HEPHAESTUS_LIVE_LLM_API_KEY` and `HEPHAESTUS_LIVE_LLM_MODEL`.
+Without them, it skips itself.
+It asserts what the host guarantees, never the wording of a model.
+
+To run it, from `server/`:
+
+```bash
+./gradlew :application:liveTest --tests PracticeReviewProxyLiveLlmTest
+```
+
+### GitHub live API tests
+
+We ship a focused suite that exercises the live GitHub App installation and verifies end-to-end sync behavior (repository metadata, labels, milestones, and teams).
+
+### Prerequisites
+
+1. **Sandbox installation** – the `Hephaestus IntegrationTests` GitHub App must be installed in a sandbox organization you control. The tests create and delete repositories, milestones, labels, and teams on each run.
+2. **Credentials** – provide both a GitHub App private key and a Personal Access Token with the following scopes:
+   - `repo` (full)
+   - `admin:org`
+   - `read:packages`
+3. **Local config file** – copy the template that lives alongside the tests:
+
+   ```bash
+   cd server/application/src/test/resources
+   cp application-live-local.example.yml application-live-local.yml
+   ```
+
+   Fill in the placeholders with the sandbox organization slug, the installation id, and either an inline PEM key (`github.app.privateKey`) or a readable `privateKeyLocation`. Keep this file out of version control – it is already listed in `.gitignore`.
+
+   Alternatively, export the matching environment variables:
+
+   ```bash
+   export GITHUB_APP_ID=2250297
+   export GITHUB_LIVE_TEST_INSTALLATION_ID=93512943
+   export GITHUB_APP_PRIVATE_KEY="$(cat /path/to/private-key.pem)"
+   export GITHUB_LIVE_TEST_TOKEN=ghp_xxx...             # PAT with the scopes above
+   export GITHUB_LIVE_TEST_ORGANIZATION=HephaestusTest
+   ```
+
+   `GITHUB_LIVE_TEST_INSTALLATION_ID` must be exported even when the other credentials come from the local
+   file: `@LiveGitHubTest` checks the environment before Spring loads that file. Missing credentials
+   skip the suite. A successful Gradle exit alone does not prove live tests executed.
+
+The run prints the GitHub artifacts it provisions. Clean-up is handled automatically, but if a failure interrupts execution you can safely delete any `hephaestus-it-*` repositories, milestones, or teams that remain in the sandbox.
+
+### Authoring new GitHub sync tests
+
+1. Extend `AbstractGitHubLiveSyncIntegrationTest` (or fall back to `BaseGitHubLiveIntegrationTest` when repositories are not needed). These bases set up credential checks, provide the `workspaceRepository`, and expose helpers such as `createEphemeralRepository`, `registerRepositoryToMonitor`, `createEphemeralTeam`, and `seedOrganizationMembers`.
+2. Use the supplied helpers to create and track temporary GitHub artifacts. They automatically register clean-up handlers through `@AfterEach`, so add new resources to the provided lists instead of implementing manual deletion logic.
+3. Keep tests deterministic.
+   Generate unique slugs through `nextEphemeralSlug("suffix")` for repositories, branches, or teams.
+4. If a scenario needs extra Spring configuration, extend `application-live-local.yml` in `server/application/src/test/resources/`. The checked-in `.example` file documents every property. Copy it on demand and keep secrets out of version control.
+
+### Troubleshooting
+
+- **Skipping because of missing credentials** – export `GITHUB_LIVE_TEST_INSTALLATION_ID`, then check the console for the base class's App id, private-key and PAT checks.
+- **GitHub API rate-limit failures** – the suite creates several entities per run. Prefer a dedicated sandbox organization so you do not clash with production automation limits.
+- **Longer runtimes** – each suite bootstraps a Testcontainers PostgreSQL instance and provisions GitHub resources. Expect higher runtimes than the pure Testcontainers integration tests. Avoid running them on every PR and instead use them before releases or when touching the GitHub sync layer.
+
+## Practice cutover proof
+
+Database-tier tests seed the complete released schema and realistic retained data before applying the cutover.
+Fresh-schema tests cannot replace that upgrade proof.
+
+Focused integration tests prove account claim and absorption, result ordering, mark reverses and uncertain-write recovery.
+Scan tests distinguish withheld from unreviewed pairs and preserve reused membership after job deletion.
+They test complete inventory, the 20-percent removal boundary and comparison under a changed method.
+The [migration procedure](./database-migration.mdx#ci-validation) owns the database proof steps.

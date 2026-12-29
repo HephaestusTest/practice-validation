@@ -1,0 +1,65 @@
+---
+title: Network egress
+description: Outbound destinations for the self-hosted stack and the firewall rules that control access to them.
+page_type: reference
+---
+
+This page lists the outbound destinations for the Helm deployment and its host.
+Use it to build a firewall allowlist.
+[Network policy](./helm-chart#network-policy) lists the connections inside the cluster.
+
+Operator-installed components can require more destinations, such as the image registries of an observability stack.
+
+By default, the server's `networkPolicy.externalEgress` rule allows TCP port 443 to `0.0.0.0/0`, except for the CIDRs in `networkPolicy.externalEgress.except`.
+The rule checks the destination IP address and port.
+Use the site firewall to enforce the allowlist by host name.
+
+Sandboxes have no internet access.
+Review and conversation sandboxes reach only the sandbox gateway of the server.
+The [threat model](./threat-model#boundary-3-outbound-egress) gives the controls that limit the destinations below.
+
+## Host
+
+The host needs these destinations for DNS, installation, upgrades, and each run of [pull-based deployment](./pull-based-deployment).
+
+| Destination | Purpose |
+| --- | --- |
+| The upstream DNS resolvers configured for the host, on UDP and TCP port 53 | Resolve names for the host and for queries that CoreDNS forwards to those resolvers. |
+| `ghcr.io` and `docker.io` | Pull the release images by digest. Registry authentication and download redirects use more hosts of these registries, so an allowlist of the two names alone is not sufficient. |
+| `github.com`, `api.github.com`, and the GitHub release-asset download hosts | Download the signed release lock and its assets. |
+| `fulcio.sigstore.dev`, `rekor.sigstore.dev`, and `tuf-repo-cdn.sigstore.dev` | Verify the keyless signatures of the release lock. |
+| `registry.k8s.io` and the hosts that it redirects to | Pull the agent-sandbox controller image by digest, on a cluster that runs practice reviews. |
+
+## One host on k3s
+
+A [one-host install on k3s](./k3s) also needs these destinations:
+
+| Destination | Purpose |
+| --- | --- |
+| `github.com`, `raw.githubusercontent.com`, and the GitHub release-asset download hosts | Download the k3s installer, k3s, and the release assets. |
+| `charts.jetstack.io` | Download the cert-manager chart. |
+| `storage.googleapis.com` | Download the pinned gVisor release, which runs the sandboxes. |
+| `traefik.github.io` | Download the Traefik chart. |
+| `quay.io` | Pull the cert-manager images by digest. |
+| `docker.io` | Pull the Traefik image by digest, and the images that k3s ships. |
+| The `Let's Encrypt` ACME API | Issue and renew the Gateway certificate through cert-manager. |
+
+A model endpoint that this host's own Gateway serves needs `networkPolicy.modelGatewayPorts`, as [Reach a model endpoint on the cluster's own ingress](./private-network#reach-a-model-endpoint-on-the-clusters-own-ingress) describes.
+
+## Containers
+
+| Destination | Purpose | Container | When |
+| --- | --- | --- | --- |
+| The `Let's Encrypt` ACME API | Issue and renew the TLS certificate. | cert-manager | When cert-manager issues or renews an ACME certificate. |
+| The API of your DNS provider | Answer the DNS-01 challenge. | cert-manager | When the selected ClusterIssuer uses DNS-01. |
+| `github.com` and `api.github.com` | Sign-in, repository sync, feedback delivery, and Git fetches. | `server` | When GitHub sign-in or a GitHub workspace is configured. |
+| The GitLab instance (`config.gitlab.oauthBaseUrl`) | Sign-in, sync, group webhook registration, feedback delivery, and Git fetches. | `server` | When GitLab is configured. A private address also needs `config.scmPrivateHosts` ([Connect to services on a private network](./private-network#admit-a-git-provider-on-a-private-network)). |
+| `slack.com`, the Slack API base | Slack API calls and Slack account linking. | `server` | When `config.slack.enabled` is `true`. |
+| The Outline origins in `config.outline.allowedOrigins` | Document sync and Outline account linking. | `server` | When `config.outline.enabled` is `true`. |
+| The base URL of each AI provider connection | Model calls of practice reviews and conversations, through the LLM proxy of the server. The server also tests a connection when an admin selects **Test and fetch models**. | `server` | When an admin registers a provider connection ([Connect an AI provider](./ai-providers)). A private address also needs `config.llmPrivateHosts` ([Connect to services on a private network](./private-network#admit-a-model-endpoint-on-a-private-network)). |
+| `api.github.com` | The [update check](./instance-admin#update-checks). | `server` | By default, on a release. A commit channel or a local build is never checked. `config.releaseCheckEnabled: false` turns it off. |
+| `www.ecb.europa.eu` | Daily currency rates for the second display currency. | `server` | Only when `config.llmDisplayCurrency` is set. |
+| Your SMTP relay (`config.email.host`) | Email. | `server` | Only when `config.email.host` is set. |
+| Your OTLP endpoint (`config.tracing.otlpEndpoint`) | Traces. | `server` | Only when `config.tracing.otlpEnabled` is `true` ([Set up monitoring](./monitoring#export-traces)). |
+| Your log store's OTLP endpoint | Logs. | The optional log collector on each node | Only when you run it ([Collecting logs](./monitoring#collect-logs)). |
+| The pgBackRest repository: your S3 endpoint (`postgresql.backup.s3.endpoint`) | Off-host backups, WAL archiving, and restore. | PostgreSQL and the backup and restore Jobs of the chart | When chart backup or restore is enabled ([Backup & restore](./backup-restore#back-up-the-database)). |

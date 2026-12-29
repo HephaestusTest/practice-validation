@@ -1,0 +1,454 @@
+---
+title: Connect an AI provider
+description: Register an AI provider and its models for the instance, price them, and share them with workspaces.
+page_type: how-to
+---
+
+Hephaestus ships with no AI provider, model, or key.
+Practice reviews and conversations stay inactive until a workspace assigns an active, priced model.
+Use this procedure to connect a provider for the whole instance and share its models with workspaces.
+A workspace can also connect its own provider, as [AI models and spending](/user/ai-models#connect-your-own-provider) describes.
+
+## Before you start
+
+- You need the instance admin role and a recent sign-in.
+- Get an API key for the provider account that pays for the shared models.
+- For an endpoint on your own network, first allow it in the chart. [Admit a model endpoint on a private network](./private-network#admit-a-model-endpoint-on-a-private-network) gives the steps.
+
+## Connect the provider [#1-the-staged-flow-and-why-it-is-staged]
+
+A new connection and a new model start inactive.
+A model can become active only after its connection is active and its price is set.
+
+1. Open **Instance administration → AI models**.
+2. Select **Add connection**.
+3. Enter a **Display name**.
+4. In **Endpoint preset**, choose the provider. The preset fills **API** and **Base URL**, as [Presets](#presets) lists.
+5. Check **Base URL**. For **Azure OpenAI v1**, replace `RESOURCE` with your Azure resource name.
+6. Enter the **API key**.
+7. Optional: in **Service receiving requests**, choose the service that receives the requests, such as Azure or a gateway.
+8. Select **Test and fetch models**. The result says **Reachable** and the number of models found.
+9. Select **Add connection**.
+
+**Base URL**, **API**, and the authentication cannot change after you save.
+To move to another endpoint, add a connection, test it, point the assignments to its models, and turn off the old one.
+
+## Add and price a model [#4-pricing-a-model]
+
+1. Select **Add model** on the connection.
+2. Enter the **Upstream model ID**. The test fills the suggestions.
+3. Enter a **Display name** that developers can read.
+4. Under **Price**, choose **Price per 1M tokens**, and enter **Input (USD)** and **Output (USD)**.
+5. If your provider reports cache tokens, also enter **Cache read (USD)** and **Cache write (USD)**.
+6. Under **Data handling**, choose **Operated by**: **Your organization** or **A provider**.
+7. Optional: in **Note for admins**, record the region, the agreement, and its renewal date.
+8. Under **Initial workspace access**, choose **All workspaces** or **Selected workspaces**.
+9. Select **Add model**.
+
+Hephaestus never infers a price, because rates differ by contract and region.
+For a model without per-token charges, choose **No metered API cost** and give the reason.
+If a call reports tokens for a rate that you left empty, the whole call has no price.
+To add a missing cache rate later, see [Unpriced and unmeasured usage](./ai-providers.mdx#missing-prices-and-unverified-measurements).
+Reasoning tokens count as output tokens and have no rate of their own.
+
+**Operated by** sets the tier that members see.
+Choose it as [Data handling and AI choices](/user/ai-models#data-handling-and-ai-choices) describes.
+
+A new price replaces the old one from that moment.
+Past usage keeps the rates that it was charged at.
+
+## Activate and share the model [#5-sharing-an-instance-model]
+
+1. Turn on **Active** for the connection.
+2. Edit the model, turn on **Active**, and select **Save changes**.
+3. Optional: to change who can use the model, select its **Workspace access**. In **Who can use this model**, choose **All workspaces** or **Selected workspaces**, and select **Save access**.
+
+A workspace admin then assigns the model, as [Assign models](/user/ai-models#assign-models) describes.
+[Shared models and your own provider](/user/ai-models#shared-models-and-your-own-provider) lists what the workspace sees of the model.
+
+A reduced workspace access or a turned-off connection stops every workspace assignment to the model at once.
+The assignment stays and reads **Not ready**.
+
+## Control workspace providers
+
+Under **Settings** on **AI models**:
+
+- **Let workspaces add providers and models** lets workspace admins connect their own provider. It is on by default. Turning it off blocks new connections and models. Existing ones stay manageable.
+- **Allowed provider hosts** limits the hosts that a connection can use. Empty allows any public host.
+
+## Set up questions outside a workspace
+
+A person can let their AI choice also cover questions that they ask outside a workspace.
+Your provider account pays for these questions, and no workspace budget is used.
+People cannot ask such a question yet. This page prepares the models and the budgets.
+Each person must also confirm in their own settings that their AI choice covers these questions.
+
+1. Open **Instance administration → AI models**, and find **Questions outside a workspace**.
+2. Select an **In-house model**, a **Cloud model**, or both. A list shows only the models that **Data handling** declares for it. A model that cannot answer shows the reason, and you cannot select it.
+3. Enter the **Monthly budget for everyone (USD)** and the **Monthly budget for each person (USD)**. There is no default. A month is a calendar month in UTC.
+4. Select **Save settings**.
+
+A model can answer when all of these are true:
+
+- The model and its connection are active.
+- Its **Data handling** says who operates it.
+- Its context window and its output limit are known.
+- It has all four rates, or **No metered API cost**.
+
+A person who allows only in-house models gets the in-house model.
+A person who also allows cloud models gets the cloud model, or the in-house model if no cloud model can answer.
+
+To pause these questions, set a budget to 0.
+To turn them off, clear a budget, or select **No model** in both lists.
+
+If another admin saves these settings while you edit them, the page shows what they saved. **Keep editing my changes** keeps only the values that you changed. **Discard my changes** shows the saved values.
+If another admin deletes the model that you selected, the list shows **Model no longer available**. Select another model before you save.
+
+## Check that it worked
+
+1. As a workspace admin, open the workspace's **Administration → AI models** page.
+2. Assign the model to **Practice reviews**. The assignment does not read **Not ready**.
+3. Request a review of eligible work, as [Practice reviews and feedback mode](/user/practice-reviews#request-a-review) describes.
+4. Check that the review does not record **No AI model is assigned to practice review.**
+
+## Rotate the API key
+
+1. Open the connection with **Edit connection**.
+2. Enter the new key in **API key**.
+3. Select **Test changes**.
+4. Select **Save changes**.
+
+Leave **API key** blank to keep the stored key.
+To delete the stored key, select **Remove stored API key**.
+
+## Replace a model [#replace-an-unavailable-model]
+
+When a provider withdraws a model, add its replacement before you remove it.
+
+1. Add the replacement, price it, declare its data handling, and make it active.
+2. Ask each workspace admin to assign it where the old model was assigned, as [Replace a model](/user/ai-models#replace-a-model) describes.
+3. Turn off the old model.
+
+Do not change the old model's upstream ID to the new one, because past usage must keep its model.
+A model that a workspace still assigns, or that is selected for **Questions outside a workspace**, cannot be deleted.
+The refusal names which of the two uses it.
+
+## Undo
+
+1. Turn off **Active** for the model, or for the connection.
+2. To remove them, delete the models first, then the connection.
+
+Turning a model off stops new work on it at once, in every workspace.
+
+## Reference
+
+### Presets
+
+The preset fills the create form only. A saved connection does not keep it.
+
+| Preset | **Base URL** | **API** | Key header |
+| --- | --- | --- | --- |
+| **OpenAI** | `https://api.openai.com/v1` | **Responses API** | Bearer token |
+| **Azure OpenAI v1** | `https://RESOURCE.openai.azure.com/openai/v1` | **Responses API** | `api-key` header |
+| **Anthropic** | `https://api.anthropic.com`, without `/v1` | **Messages API (Anthropic)** | `x-api-key` header |
+| **Other endpoint** | Empty | Your choice | Your choice in **Authentication** |
+
+Prefer **Responses API** for reviews and conversations, because they call tools across many turns.
+Choose **Chat Completions API** only if the endpoint does not serve the Responses API.
+The Anthropic preset serves reviews, feedback, and conversations. It does not support Bedrock or Google Cloud authentication.
+
+### Provenance records
+
+Hephaestus signs a provenance record for each piece of feedback that it posts on GitHub and GitLab.
+The comment carries the record in a hidden line.
+Feedback on practice pages and in conversations does not carry a record yet.
+The record contains these values:
+
+| Value | Content |
+| --- | --- |
+| `iss` | The web address of your instance |
+| `ver` | The Hephaestus release |
+| `model` | The upstream model ID of the model that wrote the text, as **AI models** lists it |
+| `at` | When Hephaestus prepared the text |
+| `sha256` | A hash of the text that Hephaestus stored |
+
+The record names no person and no workspace.
+Anyone who can read the comment can read the model ID.
+A comment shows the text with escaping that GitHub and GitLab need, so `sha256` does not match the text that the comment shows.
+The signature proves that your instance signed the record. It does not prove that the words next to it are unchanged.
+If you change `hephaestus.webapp.url`, records signed under the old address no longer verify.
+
+Hephaestus makes the first signing key at start and seals it with the system key ([Secret custody](./secret-custody#what-the-database-seals)).
+It keeps every signing key for the life of the instance, so that each record stays valid.
+`GET /.well-known/hephaestus-provenance-keys.json` returns the public keys without sign-in.
+No setting turns the records off.
+
+### Model limits
+
+Each model has a **Context window** and **Max output tokens**.
+Hephaestus uses your value first, then the value that the provider reports, then a shipped value for OpenAI models.
+Without a reported output limit, it uses a quarter of the context window, at most 16,384 tokens.
+
+The provider reports limits for Anthropic, OpenRouter, vLLM, LiteLLM, and Ollama.
+OpenAI and Azure OpenAI report none. For an Azure deployment, set both values yourself.
+A test of a saved connection, and a server start, read the reported limits.
+
+A model without an output limit cannot run, and **AI models** marks it **Limits missing**.
+A conversation model needs a context window of at least 32,768 tokens and an output limit of at least 4,096 tokens.
+
+### Output limit
+
+Every chat call has an output limit: the model's **Max output tokens**.
+The proxy lowers a larger limit in a request to it, and adds it when the request names none.
+The output limit and the request size give the upper bound of a call, as [Workspace budgets and alerting](#workspace-budgets-and-alerting) describes.
+A server that ignores the limit can write more and cost more than that bound.
+
+### Instance-wide LLM settings
+
+Chart values never set a provider, a model, a price, or a credential.
+You enter those on **AI models**, and every server uses the same catalog.
+Each sandbox reaches a provider only through the LLM proxy of its server, so no sandbox receives a provider key.
+A workspace's change of a model assignment applies to the next conversation turn, without a restart.
+
+These chart values hold deployment facts:
+
+| Value | Default | What it does |
+| --- | --- | --- |
+| `config.llmDisplayCurrency` | Empty | Set `EUR` to show converted spend beside USD. It changes the display only. Any other value stops startup. |
+| `config.llmPrivateHosts` | Empty | Model endpoints on your own network, as [Rules for the private host lists](./private-network#rules-for-the-private-host-lists) describes. |
+| `config.llmPrivateHostsAllowHttp` | `false` | Accepts `http://` base URLs for the hosts in `config.llmPrivateHosts`. Every other host still needs HTTPS. |
+
+### Installation budget
+
+The installation budget covers tests of instance models and [product feedback drafts](./product-feedback).
+It excludes workspace calls and personal conversations.
+The AI usage API returns installation spending separately for each UTC calendar month.
+It separates confirmed spend from the upper bounds of calls without a measurement.
+A later update will show the total and the budget editor on the AI usage page.
+
+An upgrade sets no monthly limit if the installation already has accounts, models or usage.
+The API identifies this setting as `UPGRADE`.
+A new installation starts with `NOT_CHOSEN`.
+Both settings allow paid model tests and report drafts without a monthly limit.
+
+When a monthly amount is set, each paid call must fit within it, including the upper bounds of calls in progress.
+An unknown cost or a missing upper bound blocks paid calls under a finite budget.
+Models with **No metered API cost** can still run.
+A blocked test keeps the previous result. A blocked draft leaves the report to follow its usual route without a draft.
+
+### Workspace budgets and alerting
+
+Each workspace has two monthly budgets for each UTC calendar month. They are never added together:
+
+- **Shared-model budget**: caps the workspace's spend on the models that you share, which your provider account pays for. Set it in **Instance administration → AI usage** with **Choose budget** or **Change budget** on the workspace's row.
+- **Provider cap**: caps the workspace's spend on its own provider. A workspace admin sets it, as [Set a cap on your own provider](/user/ai-models#set-a-cap-on-your-own-provider) describes.
+
+Each budget is a choice: a monthly amount, or **No limit**.
+To choose, open the budget's dialog and save an amount, or select **No limit**.
+To stop shared-model spend in the middle of a month, set the budget to $0.
+
+Until someone chooses a budget, the model calls that it pays for wait.
+A practice review waits, and it is cancelled after 7 days.
+A repository review does not start, and a recurring check pauses until the choice.
+
+A conversation answer says who chooses the budget.
+Only a model with **No metered API cost** still runs, and **Test tool choice** still tests a model.
+You choose the shared-model budget. A workspace admin chooses the provider cap.
+
+You can set the shared-model budget that each new workspace starts with.
+Go to **Instance administration → AI models**, then use **Set default** or **Change default** in **Budget for new workspaces**.
+Save an amount, or select **No limit**.
+The default applies only to workspaces that are created after you save it.
+Existing workspaces keep their budgets.
+
+To remove the default, select **Clear default**.
+Without a default, a new workspace has no shared-model budget, and its row shows **Not chosen**.
+The provider cap of a new workspace has no default.
+It shows **Not chosen** until a workspace admin chooses it.
+
+An upgrade keeps the amount and the choice of each budget, including **Not chosen**.
+It does not apply the instance default to existing workspaces.
+A budget that shows **No limit (not chosen by a person)** keeps the unlimited spend that an earlier release allowed.
+Save an amount, or select **No limit** to confirm it.
+
+The budget counts a call in the UTC month when it started.
+When retention removes the call details, the cost still counts for that month.
+Thus, the tables by use and by day can show less than the budget total.
+For earlier months, the report shows only the calls that still have details.
+If a removed call of this month had an unknown cost, a budget with a limit refuses calls until the next UTC month.
+
+Send `{"monthlyBudgetUsd": 50}` for a limit, or `{"unlimited": true}` for no limit.
+A request with a null or missing amount and without `"unlimited": true` gets 422 `budget-choice-required`, and nothing changes.
+To stop all AI work of a workspace, turn off its practice reviews and conversation models, not its budget.
+
+When a budget is reached, its work pauses, as [Set a cap on your own provider](/user/ai-models#set-a-cap-on-your-own-provider) describes.
+The pause shows on the workspace's **AI usage** and **AI models** pages.
+Developers can see a reached cap and report it, so plan for support requests.
+
+A cap counts each running call at its upper bound until its usage is measured.
+The upper bound comes from the request size, the [output limit](#output-limit), and the rates of the model.
+A call starts only when its upper bound fits under what the cap has left.
+
+Calls of one workspace that start at the same moment are checked one after the other, so together they cannot pass a cap.
+A capped budget starts no call without an upper bound.
+A server that ignores the output limit can pass a cap by more than the upper bound.
+Hephaestus never estimates tokens or charges.
+
+#### Unpriced and unmeasured usage [#missing-prices-and-unverified-measurements]
+
+A call of a model without a price, or without a rate that the call uses, has no cost and no upper bound.
+The **AI usage** pages show it as **Unavailable cost**, and the spend that they show is a lower bound.
+Such a call pauses a capped budget, as [Set a cap on your own provider](/user/ai-models#set-a-cap-on-your-own-provider) describes.
+Do not edit the database to clear a pause.
+
+Every 15 minutes, Hephaestus recalculates verified calls that have no cost:
+
+- A shared model had no price when the call started: the current price applies.
+- The price of a shared model lacked a rate that the call used: only that price can give the cost. A new price does not change the call.
+- A model on a workspace's own provider lacked a price or a rate: the current rates of the model apply.
+
+To fill a missing cache rate of a shared model:
+
+1. In the row of the model, under **Price**, select **Cache rates missing** or **Cache rates**. The dialog lists each current and past price that lacks a cache rate.
+2. Enter **Cache read (USD)**, **Cache write (USD)**, or both, as the provider billed them at the time. You cannot change a saved cache rate.
+3. Select **Save rates**. Hephaestus recalculates the verified calls of that price that have no cost.
+
+A later rate never changes a saved cost, and it cannot repair an unverified measurement.
+The budget permits work again when all costs are known or bounded and the next call fits.
+
+A call whose usage Hephaestus cannot measure counts at its upper bound, and the month stays verifiable.
+
+#### Alerts
+
+Hephaestus sends no notification when a workspace reaches a cap.
+`HephaestusBudgetExhausted` and `HephaestusBudgetBlocked` in [Alerts](./alert-rules.mdx#alerts) watch the budgets, and [Metrics](./metrics.mdx) lists the usage counters.
+Each pause also logs a warning.
+
+### Provider capacity [#6-sharing-provider-capacity]
+
+Each model has a call pool that learns how many calls in flight the provider serves, across all servers and workspaces.
+When the provider refuses calls or slows down, every caller of that model waits.
+[Call pools](./runtime-roles.mdx#call-pools) explains how the limit changes.
+
+The instance admin API reads the pools:
+
+- `GET /api/admin/llm/call-pools` lists the pools with their IDs.
+- `GET /api/admin/llm/call-pools/models` lists the models with their pools.
+
+No supported interface changes a pool or puts models into one pool.
+
+### Test model tool choice
+
+A tool-choice test shows if reviews can require the model to submit its result through a tool.
+Each test sends two short synthetic requests, which the provider can charge for.
+
+Hephaestus tests a model automatically at these times:
+
+- You add the model.
+- You turn on a model that no test has decided.
+- You change the key of its connection. Hephaestus tests all models on that connection again. Each keeps its earlier result until a new test finishes.
+- A server starts. It tests each model that is on and that no test has decided, one at a time.
+
+**Test tool choice** in the model form starts a test immediately. Its result saves without **Save changes**.
+
+The result has one of three states. The model form shows all three. The model tables show a badge for the last two:
+
+| State | Meaning |
+| --- | --- |
+| **Reviews require the tool** | The model made the required tool call. |
+| **The model decides** | The model rejected a required tool. Reviews let the model decide when to call it, which is less reliable. |
+| **Not tested** | No test finished. Reviews let the model decide until a test finishes. |
+
+A test that does not finish does not change the result.
+The save still succeeds, and the form or a warning names the cause: key, budget, timeout, provider error, or an answer without the call.
+At start, Hephaestus does not test a model of a paused workspace.
+It also does not test a model if its workspace reached its budget.
+It does not test a model or connection that it can no longer use.
+A workspace model is tested with the workspace's own connection and key, and the workspace pays for it.
+
+The test is not offered for **Messages API (Anthropic)** models, which always let the model decide.
+
+Neither the automatic tests nor the `llm_review_models_unforced_tool_choice` gauge in [Metrics](./metrics.mdx) see a change of the model behind an alias.
+Click **Test tool choice** again after the provider changes it.
+
+### Reasoning effort
+
+**Reasoning effort**, under **Advanced** in the model form, sets how hard a reasoning model thinks on each call.
+**Provider default** sends no value. Use it for a model that does not reason, because the provider can reject the value.
+On a **Messages API (Anthropic)** model, a feedback composition and the mentor's answer to a review send no value.
+A level that the model does not accept fails the call.
+
+### Temperature in conversations
+
+In a conversation, in the app or in Slack, Hephaestus asks the model for temperature 0.
+With it, the model varies its words less. You cannot set another value.
+
+Some models, often reasoning models, refuse such a call: they answer with status 400 or 422 and name the temperature.
+Hephaestus then sends the call again without the temperature, and does the same for the other calls of that answer.
+The person still gets an answer. For you, this means:
+
+- Each answer starts with one more, refused call. It uses no tokens. The server logs it as a failed model call with status 400 or 422.
+- The model writes at its own default temperature, so its words vary more. A reply to a person in distress can come in the wrong language, or lack a crisis line, more often.
+
+For conversations, prefer a model that accepts temperature 0.
+Through the Messages API, Hephaestus sends no temperature in two cases:
+
+- A **Reasoning effort** makes a known Claude model think.
+- Hephaestus knows that the Claude model takes no temperature.
+
+Every other model on this API gets temperature 0 and can refuse it, as described above.
+
+## Troubleshooting
+
+### The provider refuses the API key
+
+**AI models** shows this message when a provider answered a model call with HTTP 401, for example because the key expired or was revoked.
+It says when the provider first refused the key.
+Until you repair the key, the models of the connection cannot answer: no practice review and no conversation can use them.
+
+1. At the provider, check that the key is still valid. If it is not, create a new one.
+2. Enter the new key, as [Rotate the API key](#rotate-the-api-key) describes.
+
+A new key clears the message. If the provider refuses the new key too, the message comes back with the next model call.
+If you repaired the same key at the provider, the next successful model call clears the message.
+**Test changes** and **Test and fetch models** do not clear it, because some providers list their models without a valid key.
+
+HTTP 403 does not cause this message, because some providers send it for one model that the key cannot use.
+For a workspace's own provider, only the **AI models** page of that workspace shows the message.
+
+### Test and fetch models fails
+
+| Result | Cause and fix |
+| --- | --- |
+| HTTP 401 or 403 | The key is wrong, expired, or lacks permission. Enter the key again. |
+| HTTP 404 | The base URL lacks `/v1` or has an extra path segment. Add a connection with the correct URL. |
+| HTTP 3xx | The test does not follow redirects. Enter the URL that the provider serves from. |
+| Hephaestus could not reach the provider | DNS, TLS, a 5-second timeout, or the address check failed. Check the host from the server, not from your computer. |
+| The provider's response was too large | The endpoint is not an OpenAI-compatible model list. |
+
+A failed test blocks nothing. You can save the connection and enter the model ID by hand.
+For a host on your private list, the test shows no cause. The server log has it.
+
+### Answers arrive all at once, or fail after 2 minutes
+
+A proxy between Hephaestus and the model buffers the answer.
+Every model call of a review, a feedback composition or a conversation streams.
+The server fails a call whose stream sends nothing for 2 minutes.
+
+1. For nginx, set `proxy_buffering off` on the completions path.
+2. For other gateways, turn off response buffering for `text/event-stream`.
+
+### A model thinks on every call [#models-that-think-by-default]
+
+Some model servers make a model think on every call, such as Qwen3 on vLLM.
+The model can spend its whole output limit on thinking before it writes an answer.
+For such a model, set a **Reasoning effort**, such as **Low**.
+
+With an effort, a conversation turn whose answer is cut off asks the model once more, with the effort `none`.
+If the model again writes no answer, the turn fails, and the person can try again.
+With **Provider default**, Hephaestus sends no effort, and a cut answer fails the turn at once.
+
+1. Open the model under **Advanced**.
+2. Set **Reasoning effort** to **Low**.
+3. If the model server refuses the effort `none`, set its default chat template arguments so that `enable_thinking` is `false`.
+   Then restart the model server.

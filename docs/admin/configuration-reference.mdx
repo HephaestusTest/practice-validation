@@ -1,0 +1,38 @@
+---
+title: Configuration reference
+description: Helm values and application settings for a Kubernetes deployment.
+page_type: reference
+---
+
+The Helm chart owns the deployment configuration.
+This page comes from the chart schema, chart defaults, rendered workloads, application YAML, and Spring configuration metadata.
+
+Set chart values in your Helm values file.
+The Required column reports the schema at each object. Conditional requirements also apply.
+See [Kubernetes deployment](./kubernetes) for those requirements, Secret keys, profiles, and operator procedures.
+The chart [values](https://github.com/hephaestus-build/Hephaestus/blob/main/deploy/chart/hephaestus/values.yaml) describe each group.
+Helm validates the complete schema, including conditions on parent objects.
+
+The Constraints column gives units, parsers and schema bounds.
+Use the format of that parser: [Kubernetes quantities](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#resource-units-in-kubernetes), [Spring conversion](https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.typesafe-configuration-properties.conversion), [Spring sizes](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/util/unit/DataSize.html), [PostgreSQL settings](https://www.postgresql.org/docs/current/config-setting.html#CONFIG-SETTING-NAMES-VALUES), [pgBackRest retention](https://pgbackrest.org/configuration.html#section-repository/option-repo-retention-full), or [VictoriaMetrics retention](https://docs.victoriametrics.com/victoriametrics/#retention).
+
+When the chart renders them, it converts `server.resources.limits.memory` to MiB for memory limits.
+These values, Git-cache `sizeLimit` values and `sandbox.reviewMemory` require whole Mi or Gi.
+Automatic turn admission converts CPU requests to millicores. Use cores or millicores for those requests.
+Other Kubernetes resource quantities are passed through as written.
+
+## Helm values
+
+::include[./_configuration-reference/helm.mdx]
+
+## Application environment
+
+The chart sets these variables on the listed workload containers.
+Use Helm values and Secret keys for configurable inputs.
+The chart fixes role flags, profiles, and runtime connections internally.
+A host `.env` file does not configure a Pod.
+
+Defaults below come from the application YAML. They are not the deployed values.
+[Configuration readiness](./configuration-readiness) reports incomplete instance configuration.
+
+::include[./_configuration-reference/environment.mdx]

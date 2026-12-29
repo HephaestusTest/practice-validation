@@ -1,0 +1,29 @@
+spring:
+  config:
+    import:
+      - optional:classpath:application-live-local.yml
+    activate:
+      on-profile: live
+  main:
+    banner-mode: "off"
+    web-application-type: none
+
+# GitHub App configuration for live integration tests.
+# These tests require GITHUB_LIVE_TEST_INSTALLATION_ID to be set to run.
+# Provide credentials via environment variables or application-live-local.yml (gitignored).
+# noinspection SpringBootApplicationProperties
+github:
+  app:
+    id: ${GITHUB_APP_ID:0}
+    privateKeyLocation: ${GITHUB_APP_PRIVATE_KEY_LOCATION:classpath:/noop-github-app.pem}
+    privateKey: ${GITHUB_APP_PRIVATE_KEY:}
+  meta:
+    auth-token: ${GITHUB_LIVE_TEST_TOKEN:}
+
+# noinspection SpringBootApplicationProperties
+integration-tests:
+  github:
+    organization: ${GITHUB_LIVE_TEST_ORGANIZATION:HephaestusTest}
+    installation-id: ${GITHUB_LIVE_TEST_INSTALLATION_ID:}
+    sandbox-repository: ${GITHUB_LIVE_TEST_REPOSITORY:}
+  ephemeral-prefix: ${GITHUB_LIVE_TEST_PREFIX:hephaestus-it}

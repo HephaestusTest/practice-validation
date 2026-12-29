@@ -1,0 +1,771 @@
+---
+title: Deploy from a release channel
+description: Reconcile a host to a signed release or commit channel without inbound deployment access.
+page_type: how-to
+---
+
+A host polls a **channel** naming a release or commit, verifies its signature, and applies
+the verified Helm chart. Deployment needs no inbound administration connection to the host.
+
+## What the host trusts
+
+For a chart release deployment, the host verifies three signatures:
+
+| Artifact                                        | Signed by              | Answers                                                         |
+| ----------------------------------------------- | ---------------------- | --------------------------------------------------------------- |
+| The channel (`channels/<env>.json`)             | the promotion workflow | may this host move, and who said so                             |
+| The joint lock (`release-<version>.chart.json`) | the release workflow   | which source, chart digest, and image digests form this release |
+| The chart at its OCI digest                     | the release workflow   | whether the chart package came from that workflow               |
+
+The host rejects a new channel commit that does not descend from its last accepted channel commit.
+It rejects lower release versions and older or divergent commits unless `allowRollback` is set.
+A release-to-commit transition is ordered against the applied source commit.
+A major release downgrade requires database recovery, including when rollback is allowed.
+
+Each environment acts only on its own signed request: its channel file and signature bundle together.
+A promotion of another environment also adds a commit to `deploy-state`.
+If the host already applied its own unchanged request, it verifies the signature again.
+It records the new commit as accepted.
+It restarts nothing.
+
+If its own request is not applied yet, for example after a failed apply, the host tries it again.
+Each promotion signs again, so a promotion of the target that already runs applies again.
+A frozen promotion of the target that already runs is the exception: it restarts nothing, unless it also asks for **refresh-database-image**.
+A change to the site values applies the target again, also on a frozen channel ([Settings for the chart](#settings-for-the-chart)).
+A frozen promotion that does not ask for it also replaces a request for that target that the host has not applied yet.
+
+`applied.json` records the last-applied request as `channelIdentity`.
+
+## The channel
+
+```json
+{ "release": "v1.2.3", "allowRollback": false, "freeze": false }
+```
+
+| Field           | Effect                                                                                         |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| `release`       | the `vX.Y.Z` release to apply                                                                  |
+| `allowRollback` | lets the host apply an older release or commit. It does not restore the database or any volume |
+| `freeze`        | keeps a following environment on this target: automatic promotion leaves the channel alone     |
+
+Staging can follow successful builds of `main` instead of releases. Its channel names a full
+`commit` SHA instead of `release`, plus an `images` map of digest-pinned references and a
+`refreshDatabaseImage` flag (see [What restarts the database](#what-restarts-the-database)). The
+promotion workflow verifies first-party image provenance against that source commit before signing
+the channel. Upstream image pins come from that commit's inventory.
+
+Automatic promotions check the latest channel while holding the promotion lock. A frozen channel,
+an already-promoted commit, or an older completed build leaves the channel unchanged, including
+when switching from a release to a commit. An unreadable channel or failed history comparison stops
+promotion rather than clearing a freeze.
+
+Such a run publishes and deploys nothing and succeeds.
+Its summary says **Staging is held** for a frozen channel, with the release that Staging stays on.
+For a channel that already has the build, the summary says **Staging already carries this build**.
+A held run opens no failure issue.
+
+A manual promotion to a release or commit behind the one the channel asks for stops before it publishes anything, unless it sets **allow-rollback**.
+The host would refuse that channel, so the run reports the reason at once and does not wait for a version that never comes.
+Establish the initial channel with a manual promotion before enabling continuous staging.
+
+A host applies a frozen channel like any other: `freeze` matters only to automatic promotion.
+Thus, one promotion moves Staging to a release or commit and keeps it there.
+Only Staging follows `main`, so only Staging can be frozen.
+A host that runs tooling from before this rule ignores a frozen channel.
+On such a host, a frozen promotion to a new target fails its version check.
+Promote that host once without **freeze** first, to a commit that includes this rule.
+
+An automatic promotion that would advance the channel checks the most recent successful CI/CD run of a push to `main` in the same repository.
+If that run's commit strictly descends from the requested commit, the promotion moves the channel to that commit instead.
+The run's title still names the requested commit. The channel and the deployment record name the promoted one.
+If the lookup fails, the requested commit continues through the existing promotion checks.
+Manual promotions never do this lookup.
+
+## Before you start
+
+Install `git`, `jq`, Cosign, the GitHub CLI and the Node.js version pinned in `package.json#devEngines.runtime`.
+Verify downloaded tools against their published checksums.
+Allow outbound HTTPS to the [host destinations](./network-egress#host).
+The [chart requirements](#requirements-for-the-chart) add Helm, kubectl and cluster access.
+
+## Install
+
+Install and verify the chart before configuring its reconciler.
+For an existing updater, complete the [0.95.1 bootstrap](https://github.com/hephaestus-build/Hephaestus/blob/v0.95.1/docs/admin/pull-based-deployment.mdx#follow-a-channel-with-the-chart) before this release.
+
+For a new host, authenticate the release lock before using its source commit for the tooling checkout.
+Stop if a verification command fails.
+
+```bash
+VERSION=X.Y.Z
+LOCK="release-v$VERSION.chart.json"
+gh release download "v$VERSION" --repo hephaestus-build/Hephaestus \
+  --pattern "$LOCK" --pattern "$LOCK.sigstore.json"
+cosign verify-blob --bundle "$LOCK.sigstore.json" \
+  --certificate-identity 'https://github.com/hephaestus-build/Hephaestus/.github/workflows/release.yml@refs/heads/main' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$LOCK"
+source_commit=$(jq -er --arg release "v$VERSION" \
+  'select(.schemaVersion == 2 and .release == $release) | .commit | select(test("^[a-f0-9]{40}$"))' "$LOCK")
+sudo install -d -m 0750 /var/lib/hephaestus
+sudo git clone --no-checkout https://github.com/hephaestus-build/Hephaestus.git /var/lib/hephaestus/checkout
+sudo git -C /var/lib/hephaestus/checkout checkout --detach "$source_commit"
+sudo ln -s /var/lib/hephaestus/checkout /var/lib/hephaestus/tooling
+sudo install -d -m 0755 /etc/hephaestus
+sudo install -m 0600 /var/lib/hephaestus/tooling/deploy/reconcile/reconcile.env.example /etc/hephaestus/reconcile.env
+sudo install -m 0600 site.yaml /etc/hephaestus/chart.yaml
+sudo install -m 0644 /var/lib/hephaestus/tooling/deploy/reconcile/hephaestus-reconcile.service \
+  /var/lib/hephaestus/tooling/deploy/reconcile/hephaestus-reconcile.timer /etc/systemd/system/
+```
+
+Edit `/etc/hephaestus/reconcile.env` for the intended channel, Helm release, namespace and kubeconfig.
+Then enable the timer:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now hephaestus-reconcile.timer
+```
+
+## Follow a channel with the chart
+
+The host applies its channel with the [Helm chart](./kubernetes).
+A release channel verifies the signed joint lock, its evidence manifest, and the chart signature.
+It pulls the chart by its OCI digest and checks the reported digest, metadata, and image pins.
+The installed verifier performs these checks before any candidate tooling runs.
+It applies the signed package for a release channel.
+A commit channel applies the source chart with the image pins from its signed channel.
+
+A commit chart has no release version.
+To switch it to a release channel, pause reconciliation and apply the verified target through Database maintenance first.
+Then resume the timer.
+The next tick reads the target chart's release version.
+
+Prepare the verified target source tree first, as [Database maintenance](./maintenance#database-maintenance) describes.
+Keep writers stopped until the target migration and server succeed.
+Use the target source commit from its verified signed lock as `<commit>`:
+
+```bash
+sudo install -d -m 0750 /var/lib/hephaestus/chart
+sudo node /var/lib/hephaestus/tooling/scripts/prepare-release-chart.ts \
+  <tag> <commit> /var/lib/hephaestus/chart helm \
+  /var/lib/hephaestus/releases/<tag>/security/release-images.json
+helm upgrade --install <release> /var/lib/hephaestus/chart/hephaestus-<version>.tgz \
+  --namespace <namespace> \
+  --values /var/lib/hephaestus/releases/<tag>/deploy/chart/hephaestus/profiles/<profile>.yaml \
+  --values /etc/hephaestus/chart.yaml \
+  --values /var/lib/hephaestus/chart/<tag>.images.yaml \
+  --set server.stopped=false \
+  --wait=watcher --wait-for-jobs --timeout <timeout>s
+```
+
+After an apply, the reconciler advances its tooling and both unit copies only to a descendant source commit.
+It reloads systemd before it moves the tooling link.
+If that step stops, the next tick completes it before reading another channel.
+A runtime rollback keeps newer installed tooling.
+Startup recovery from `applied.json` also keeps a newer verifier that an operator installed by hand.
+
+The applied record describes the runtime.
+The tooling link names its installed verifier.
+
+A commit channel takes its runnable image keys from the target chart's schema.
+It checks them against the target commit's inventory and takes their references from the signed channel.
+The chart ignores other scanned images in the inventory.
+The verifier has no fixed list of commit image names.
+It still refuses a missing digest or an upstream reference that differs from the inventory pin.
+
+### Install newer reconciler tooling
+
+Use this procedure when a maintainer requires new verifier tooling before a runtime upgrade.
+Use the full source commit of the reviewed change after it merges into `main`.
+Check its verified signature on GitHub.
+The procedure installs that immutable source tree, the tooling link, and the service and timer files.
+It changes neither the applied record nor the site values.
+
+Set `TOOLING_COMMIT` to that full commit and stop the timer.
+Wait for an active reconciliation to finish before you continue.
+Do not stop a service that is applying a chart.
+
+```bash
+(
+set -euo pipefail
+TOOLING_COMMIT=FULL_MERGED_SOURCE_COMMIT
+[[ "$TOOLING_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+sudo systemctl stop hephaestus-reconcile.timer
+service_state=$(sudo systemctl show hephaestus-reconcile.service --property=ActiveState --value)
+service_pid=$(sudo systemctl show hephaestus-reconcile.service --property=MainPID --value)
+if [[ ! "$service_state" =~ ^(inactive|failed)$ || "$service_pid" != 0 ]]; then
+  echo "Wait for the active reconciliation to finish" >&2
+  exit 1
+fi
+sudo env TOOLING_COMMIT="$TOOLING_COMMIT" bash -s <<'SCRIPT'
+set -euo pipefail
+[[ "$TOOLING_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+STATE=/var/lib/hephaestus
+TREE="$STATE/releases/$TOOLING_COMMIT"
+git -C "$STATE/checkout" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+git -C "$STATE/checkout" merge-base --is-ancestor "$TOOLING_COMMIT" refs/remotes/origin/main
+if [ ! -e "$TREE" ]; then
+  git -C "$STATE/checkout" worktree add --quiet --detach "$TREE" "$TOOLING_COMMIT"
+fi
+[ "$(git -C "$TREE" rev-parse HEAD)" = "$TOOLING_COMMIT" ]
+[ -z "$(git -C "$TREE" status --porcelain=v1 --untracked-files=no)" ]
+if [ "$(readlink "$STATE/tooling")" != "$TREE" ]; then
+  readlink "$STATE/tooling" > "$STATE/tooling-before-upgrade"
+fi
+install -m 0644 "$TREE/deploy/reconcile/hephaestus-reconcile.service" \
+  "$TREE/deploy/reconcile/hephaestus-reconcile.timer" /etc/systemd/system/
+rm -f "$STATE/tooling.next"
+ln -s "$TREE" "$STATE/tooling.next"
+mv -Tf "$STATE/tooling.next" "$STATE/tooling"
+systemctl daemon-reload
+SCRIPT
+service_status=0
+sudo systemctl start hephaestus-reconcile.service || service_status=$?
+sudo journalctl -u hephaestus-reconcile.service -n 80 --no-pager
+if [ "$service_status" -ne 0 ]; then
+  echo "Reconciliation failed. The timer remains stopped. Inspect the journal before resuming." >&2
+  exit "$service_status"
+fi
+sudo systemctl start hephaestus-reconcile.timer
+)
+```
+
+If a command fails after the timer stops, reconciliation stays paused.
+Read the error and the service journal, fix the cause, and run the procedure again.
+The undo target is kept when the selected tooling is already installed.
+
+Confirm that the service applied its signed channel or reported an unchanged target.
+Its journal can say `Keeping reconciler tooling` when the applied runtime predates the installed verifier.
+That message preserves the newer verifier.
+Channel verification and deployment continue.
+
+To undo the tooling installation before starting the service, stop the timer and select the tree recorded in `/var/lib/hephaestus/tooling-before-upgrade`.
+Restore its service and timer files, move the tooling link to it, and reload systemd.
+After a runtime change, follow [Rollback](./upgrade#rollback) instead.
+A channel cannot downgrade the verifier.
+If the verifier itself needs replacement, use this procedure with another reviewed source commit.
+
+### Requirements for the chart
+
+1. A cluster and the platform items that [Helm chart reference](./helm-chart#supported-clusters) lists.
+   On one k3s host, install and check them with [Install only the platform](./k3s#install-only-the-platform).
+2. The namespaces, the Secrets and the values that [Kubernetes § Install](./kubernetes#install) describes.
+3. `kubectl` on `PATH`, with access to read Pods and Jobs in the release and sandbox namespaces.
+4. Helm 4.3.3.
+   Install the pinned binary and verify its checksum.
+   On `amd64`:
+
+   ```bash
+   curl -fsSLO https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz
+   echo "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656  helm-v4.3.3-linux-amd64.tar.gz" \
+     | sha256sum --check
+   tar -xzf helm-v4.3.3-linux-amd64.tar.gz linux-amd64/helm
+   sudo install -m 755 linux-amd64/helm /usr/local/bin/helm
+   ```
+
+   On `arm64`, use `linux-arm64` and the checksum `4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637`.
+
+### Settings for the chart
+
+Set these values in `/etc/hephaestus/reconcile.env`:
+
+| Setting                      | Default                | Value                                                                                                                                                                                                                                                 |
+| ---------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HEPHAESTUS_CHART_RELEASE`   | `hephaestus`           | The Helm release name.                                                                                                                                                                                                                                |
+| `HEPHAESTUS_CHART_NAMESPACE` | `hephaestus`           | The release namespace.                                                                                                                                                                                                                                |
+| `HEPHAESTUS_CHART_PROFILE`   | `small`                | One or more values files in the chart's `profiles/`, without `.yaml`, separated by spaces or commas. Each profile applies over the one before it. The reconciler refuses a profile that the release does not have. |
+| `HEPHAESTUS_HELM`            | `helm`                 | The path of the Helm binary, for example `/usr/local/bin/helm`.                                                                                                                                                                                       |
+| `KUBECONFIG`                 | None                   | The cluster's kubeconfig. On k3s, `/etc/rancher/k3s/k3s.yaml`.                                                                                                                                                                                        |
+| `HEPHAESTUS_WAIT_TIMEOUT`    | `2700` on a chart host | The Helm timeout in seconds. It must be longer than the 10 minutes that a new Pod waits for the schema, and it must [cover the server drain](./upgrade#upgrade-a-schema-compatible-release).                                                                                                                                               |
+
+Put your values from [Kubernetes § Install](./kubernetes#install) in `/etc/hephaestus/chart.yaml`.
+Set its ownership to `root:root` and its mode to `0600`.
+Do not set `images` or `release` in it.
+The reconciler writes the verified pins to `/var/lib/hephaestus/chart/<target>.images.yaml`.
+That file is the last values file, so it overrides any image in your file.
+
+A change to `/etc/hephaestus/chart.yaml` or to `HEPHAESTUS_CHART_PROFILE` takes effect at the next tick.
+The reconciler records a digest of both in `applied.json`.
+When the current digest differs from the recorded digest, it applies the running target again.
+A change does not wait for a new promotion, and a frozen channel does not stop it.
+If that apply fails, the record keeps the old digest, and each tick tries again until you correct the file.
+
+Pause the timer while you edit the file, so that the tick does not read a half-written file.
+Also keep the timer paused while you hold values by hand that the file does not carry, such as `server.stopped` in [Database maintenance](./maintenance#database-maintenance).
+When you resume the timer, the next tick applies the file with its own values.
+
+A commit apply runs this command:
+
+```bash
+helm upgrade --install <release> <commit tree>/deploy/chart/hephaestus \
+  --namespace <namespace> \
+  --values <commit tree>/deploy/chart/hephaestus/profiles/<first profile>.yaml \
+  --values <commit tree>/deploy/chart/hephaestus/profiles/<next profile>.yaml \
+  --values /etc/hephaestus/chart.yaml \
+  --values /var/lib/hephaestus/chart/<commit>.images.yaml \
+  --rollback-on-failure --wait=watcher --wait-for-jobs --timeout <timeout>s
+```
+
+A release apply uses `/var/lib/hephaestus/chart/hephaestus-<version>.tgz` as the chart argument.
+It uses that release's profiles and pinned values.
+The chart and image downloads have finite time limits.
+Helm status and history reads have a two-minute limit.
+The upgrade and recovery commands have deadlines derived from `HEPHAESTUS_WAIT_TIMEOUT`.
+The unit stops the whole tick after two hours.
+
+If you increase the Helm timeout, set `TimeoutStartSec` above three times that timeout plus 40 minutes.
+Use a systemd drop-in for the override.
+
+The revision's Job migrates the database.
+If the migration or a Pod fails, Helm returns the workloads to their previous revision.
+Helm does not roll back the database.
+The tick then fails, the metrics show the failure, and the applied record does not move.
+
+The apply omits `--rollback-on-failure` when the target adds a migration guide entry that starts with **Stop every role**.
+The previous workloads cannot use the database after such an entry.
+The journal then names each new entry.
+
+When a commit adds a **Stop every role** entry, a host that follows commits stops its own servers first.
+It applies `server.stopped=true` and `migration.enabled=false` with the installed chart, waits until each server Pod is gone, then applies the commit.
+Hephaestus is not available from that stop until the new server is ready.
+
+If the upgrade then fails, no server of the earlier commit starts again.
+The next tick applies the target without a stop, because the target can be the repair.
+That new server can then run beside a server of the failed commit.
+
+If Helm refuses the commit before it makes a revision, no migration ran, and the servers stay stopped.
+Correct the site values, or promote a repaired commit.
+You can also promote the earlier commit again, with **allow-rollback** and without **freeze**. With **freeze**, its servers do not start.
+
+For each other commit, the host starts the new server beside the old one.
+The host knows only the entries in the migration guide and in the `.migration` fragments.
+If a change needs a stop and has no entry, the old server can write data that the new release cannot read.
+Use such a host only for data that you can lose or repair.
+
+After a failure, its next tick tries the upgrade again.
+After an interrupted upgrade, or if `main` reverts the entry, [recover the host](#recover-a-host-that-follows-commits).
+
+An upgrade that stops before it ends, for example at a reboot or at the unit's timeout, leaves the Helm release in a `pending-*` status.
+Helm then refuses every upgrade.
+The next tick finds that status and does one of two things:
+
+- It rolls back to the newest revision whose status is `deployed` or `superseded`, then upgrades.
+- It fails and waits for you. It does this for a [stopped upgrade](#stopped-upgrades).
+  It also does this if a **Stop every role** entry separates the target from what the host ran.
+
+To do that rollback by hand, only in the first case, read `helm history <release> --namespace <namespace>` and run `helm rollback <release> <revision> --namespace <namespace> --wait`.
+
+A release that Helm never finished, such as a first install that stopped, has no such revision.
+The tick then fails and names `helm uninstall <release> --namespace <namespace>`.
+The uninstall keeps the data volumes and Secrets ([Install on a Kubernetes cluster § Undo](./kubernetes#undo)).
+After you run it, the next tick installs the release again.
+
+### Stopped upgrades
+
+On a host that follows releases, two kinds of change are a [stopped upgrade](./upgrade#stopped-schema-upgrades):
+
+- A change of major release.
+- A release that adds a migration guide entry that starts with **Stop every role**. An entry of a release that you skip counts too.
+
+[Before 1.0.0, every upgrade is stopped](./upgrade#choose-a-rolling-or-a-stopped-upgrade).
+If the target adds no such entry, the reconciler does not check that the server is stopped.
+Pause the timer and do the steps below for that release too.
+For such a release, the reconciler keeps the automatic rollback: a failed upgrade returns to the newest revision that Helm deployed.
+Thus, before you start the timer for phase 2, check that `helm history` shows the stopped revision of phase 1 as `deployed`.
+If phase 1 timed out, repeat it after every old Pod is gone.
+
+If the installed release has such an entry and the target does not, the reconciler refuses the target.
+This is true after a failed upgrade too. [Recover the stopped cutover](#recover-a-stopped-cutover) first.
+
+The installed tooling runs the upgrade, so the second rule needs tooling that has it.
+The tooling of `v1.0.0-rc.29` and earlier releases does not have it.
+On such a host, [install newer reconciler tooling](#install-newer-reconciler-tooling) before you promote the release.
+If you cannot, keep the timer stopped and do the upgrade by hand.
+
+Read the migration guide entry of the target release.
+Prepare the target site values before phase 2.
+Pause the timer before phase 1.
+Save `/var/lib/hephaestus/applied.json` as `/var/lib/hephaestus/applied-before-cutover.json` before you change the release.
+
+Set `release` to the Helm release name.
+Set `namespace` to the release namespace.
+
+If bundled PostgreSQL has no backup repository, [prepare a logical restore point](./upgrade#prepare-a-logical-restore-point).
+For other installations, verify the database backup.
+Record the server count.
+
+Stop the source release as phase 1 of [Stopped schema upgrades](./upgrade#stopped-schema-upgrades) describes.
+Use the verified source chart and your site values with `server.stopped=true`.
+Wait until every source role Pod and sandbox Pod is gone.
+Record the stopped phase-1 Helm revision from `helm history "$release" --namespace "$namespace"`.
+
+Take the final restore point while the source is stopped.
+If the bundled PostgreSQL has no backup repository, [take and verify the final logical archive](./upgrade#take-a-logical-restore-point-without-backups).
+
+Promote the target release after the final restore point passes its checks.
+If you approve the deployment through GitHub's `pending_deployments` API, include the `comment` field.
+With `gh api`, pass `-f comment=''` to send an empty comment.
+Restart the timer for phase 2 only after the channel names the target.
+A tick before that applies your edited file to the source release and starts the writers again.
+
+The reconciler checks both its applied record and the installed chart version.
+For a stopped upgrade, it requires `server.stopped: true` in the installed values and no remaining writer workloads.
+A candidate of the first stable release of a major is part of that release.
+A step from such a candidate to that stable release, or to a later one, is a major transition too.
+
+After that check, the reconciler applies the verified target chart with `server.stopped=false`.
+The target starts the server count of your site values.
+Thus, keep the real server count in `/etc/hephaestus/chart.yaml`, and do not set `server.replicas: 0` there.
+
+The installed tooling runs the cutover, and the reconciler advances its tooling only after the apply.
+
+If Helm finished before the applied record was written, the next tick checks the target identity and image pins.
+A matching deployed target completes its record without running the migration hooks again.
+
+It omits `--rollback-on-failure` because Helm cannot restore the old schema.
+A pending cutover stops reconciliation and requires database recovery.
+It never rolls old workloads onto a migrated database.
+
+The reconciler removes no image on a chart host.
+The kubelet's image garbage collection removes unused images.
+
+### Recover a stopped cutover
+
+Before you promote a release that needs a stopped cutover, set `HEPHAESTUS_WAIT_TIMEOUT` above the expected migration time.
+Set the systemd deadline as [Settings for the chart](#settings-for-the-chart) describes.
+A Helm timeout stops its wait. It does not stop a migration Job.
+
+If a stopped cutover fails or remains pending:
+
+Set `release` to the affected Helm release.
+Set `namespace` to its namespace.
+
+1. Stop the timer, also for the next boot: `sudo systemctl disable --now hephaestus-reconcile.timer`.
+2. Wait for the active reconciler service to finish.
+   Then use the first of these cases that applies:
+
+   - If the cutover also upgraded PostgreSQL to 19, replace steps 3 to 6.
+     Save the PostgreSQL log and, if a migration Job exists, its evidence as step 3 describes.
+     Follow [Return to PostgreSQL 18](./upgrade#return-to-postgresql-18) with the source release.
+     Leave its server stopped, and continue with step 7 here.
+
+     If a server started on PostgreSQL 19, that procedure includes a recovery.
+     Do its section **Recover after a return to PostgreSQL 18** through step 4.
+     Do step 7 of [Recover the live installation](./backup-restore#recover-the-live-installation) with the recovery point that step 5 of **Recover after a return to PostgreSQL 18** names.
+     Keep the timer stopped, skip step 7 here, and do step 8 as after a backup recovery.
+
+     Do these steps last:
+
+     - If `applied.json` names the target and you recovered on an older release, restore `applied-before-cutover.json` to `applied.json`.
+       If you leave the record of the target there, the host can refuse the recovered release.
+     - Do steps 10 and 11 of [If migration fails](./upgrade#if-migration-fails) with the release that you recovered on.
+   - If an [index rebuild](./upgrade#index-rebuild) failed, replace steps 3 to 5.
+     Do steps 1 to 5 of [If the index rebuild fails](./upgrade#if-the-index-rebuild-fails) with the phase-1 revision.
+     Then continue with step 6 here.
+   - Otherwise, continue with step 3.
+3. Do steps 2 to 5 of [If migration fails](./upgrade#if-migration-fails): wait until the migration Job stops, and save its evidence.
+4. [Check for erasures before recovery](./upgrade#check-for-erasures-before-recovery).
+   Keep reconciliation paused and access closed.
+   Continue to the Helm rollback only if the stopped-window restore checks pass.
+   Read `helm history "$release" --namespace "$namespace"`.
+   Record the failed revision.
+5. Set `phase_1_revision` to the stopped revision you recorded.
+   Run `helm rollback "$release" "$phase_1_revision" --namespace "$namespace" --wait`.
+   That revision runs the source release with every role stopped.
+6. If you took a final logical archive, [restore that archive on the host](./upgrade#restore-the-final-logical-archive).
+
+   Otherwise, restore the final backup with [Recover the live installation](./backup-restore#recover-the-live-installation).
+   Use the verified source chart and the values of the phase-1 revision.
+   Put the egress values of its step 3 in `/etc/hephaestus/chart.yaml`.
+   In its step 6, leave out closing the public pages.
+   No server ran after the final backup, so no choice of an admin or a person can be lost.
+
+   - **The source release is later than `v1.0.0-rc.31`:** do its steps 1 to 7.
+     Write the manifest of step 7 also when no erasure followed the backup.
+   - **The source release is `v1.0.0-rc.31` or earlier:** do its steps 1 to 6.
+     The source release cannot do step 7.
+     It is not necessary here, because step 4 proved that no server ran and no erasure followed the backup.
+7. Run the [read-only erasure check](./upgrade#check-for-erasure-requests) on the selected database before you reopen access.
+   To retry the target, keep the restored source release stopped.
+   If `applied.json` already names the target, restore `applied-before-cutover.json` to `applied.json`.
+   Check that the channel names the target.
+   Resume the timer: `sudo systemctl enable --now hephaestus-reconcile.timer`.
+
+   To return to the source release, first restore `applied-before-cutover.json` to `applied.json` if the completed target already has an applied record.
+   Set the source server count in your site values.
+   Clear `server.stopped`.
+   Then do steps 10 and 11 of [If migration fails](./upgrade#if-migration-fails).
+
+   Verify readiness after the source starts.
+   For a logical archive, verify authenticated reads.
+   For a backup, wait until step 9 of the restore procedure to verify authenticated reads.
+8. If you used the backup recovery path, stop the timer again when the selected release runs.
+   Use the command of step 1.
+   Keep the public address limited to recovery operators through step 9 of the restore procedure.
+   Do steps 8 to 14 of [Recover the live installation](./backup-restore#recover-the-live-installation) with the verified chart of that release.
+   If you omitted its step 7, skip the steps that [Restore a backup of an earlier release](./backup-restore#restore-a-backup-of-an-earlier-release) names.
+   If you did not close the public pages, only remove the address limit in step 10. Keep silent mode on.
+   Keep `/etc/hephaestus/chart.yaml` in step with the values of each step, because the next tick applies that file.
+
+### Recover a host that follows commits
+
+A plain failure needs no recovery: promote a fix, and the next tick applies it.
+Use these steps when the journal tells you to follow this section. It does so in two cases:
+
+- An upgrade with a new **Stop every role** entry was interrupted, and Helm reports a `pending-*` status.
+- The target does not have an entry that the installed revision has, for example because `main` reverted the change.
+
+:::caution[CAUTION: Do not return to an earlier revision]
+`helm rollback` to an earlier revision starts the previous release again.
+The interrupted upgrade can already have changed the database, and the previous release cannot use it then.
+The procedure applies the interrupted revision again, so no earlier server starts.
+:::
+
+Set `release` to the Helm release name.
+Set `namespace` to its namespace.
+Set `channel` to the `HEPHAESTUS_CHANNEL` of the host.
+
+1. Stop the timer, also for the next boot: `sudo systemctl disable --now hephaestus-reconcile.timer`.
+   Wait for the active reconciler service to finish.
+2. Read `helm history "$release" --namespace "$namespace"`.
+   Set `revision` to the number of the latest revision.
+3. Wait until the migration Job stops, and save the evidence:
+   - If PostgreSQL is ready, do steps 2 to 4 of [If migration fails](./upgrade#if-migration-fails).
+   - If PostgreSQL is not ready, an [index rebuild](./upgrade#index-rebuild) can still run. Wait until it finishes.
+   - If the index rebuild failed, the Job waits without an end. Do steps 1 and 2 of [If the index rebuild fails](./upgrade#if-the-index-rebuild-fails), and no other step of that procedure.
+4. If Helm reports a `pending-*` status, apply the interrupted revision again:
+
+   ```bash
+   helm rollback "$release" "$revision" --namespace "$namespace" --wait --timeout 30m
+   ```
+
+   Helm makes a new revision with the same release, so no earlier workload starts.
+   The status is then `deployed`, or `failed` if a workload does not become ready. Continue in both cases.
+   If the command is interrupted, run it again with the same `revision`.
+5. Choose how to continue:
+   - **Go forward.** Promote a commit that has the entry. If `main` reverted the change, merge it again first.
+     After a failed index rebuild, that commit must also repair the cause.
+   - **Return to the earlier commit.** This needs a backup from before the interrupted upgrade.
+     Use the chart of the earlier commit.
+     If `v1.0.0-rc.31` contains that commit, first read the conditions in [Restore a backup of an earlier release](./backup-restore#restore-a-backup-of-an-earlier-release).
+     If one of them is not true, do not return. Go forward instead.
+     Restore the backup with [Recover the live installation](./backup-restore#recover-the-live-installation).
+     Then promote that commit with **allow-rollback** and **freeze**, and go to step 7.
+     Without **freeze**, the next successful build of `main` applies the change to the restored database again.
+     Clear **freeze** only when `main` has a repair or a revert.
+6. To go forward, show what the channel asks for, and set `target` to its `commit`:
+
+   ```bash
+   checkout=/var/lib/hephaestus/checkout
+   sudo git -C "$checkout" fetch --quiet origin \
+     +refs/heads/deploy-state:refs/remotes/origin/deploy-state +refs/heads/main:refs/remotes/origin/main
+   sudo git -C "$checkout" show "refs/remotes/origin/deploy-state:channels/$channel.json"
+   ```
+
+   Then list the entries of that commit:
+
+   ```bash
+   sudo git -C "$checkout" grep -h '^#### 🔴 Stop every role' "$target" -- MIGRATION.md .migration
+   ```
+
+   Continue only if the list has the entry that the journal names.
+7. Start the timer: `sudo systemctl enable --now hephaestus-reconcile.timer`.
+   To go forward, the next tick applies the target without automatic rollback.
+   After a failed index rebuild, delete the PostgreSQL Pod when that tick has changed its StatefulSet.
+   Kubernetes does not replace a [StatefulSet Pod that never became ready](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#forced-rollback).
+
+### What a rollback request does not do
+
+A signed rollback request never restores the database.
+The reconciler refuses a channel with an older major release than the host runs.
+It also refuses a return to a candidate of the first stable release of a major, such as `v1.0.0-rc.28`.
+This applies if either the installed chart or the applied record names that stable release or a later one, such as `v1.0.0` or `v1.0.1-rc.1`.
+When the host runs a release, it also refuses an older commit, even with **allow-rollback**.
+Restore the database with the steps above first.
+
+When the host runs a commit, a signed rollback request can apply an older commit.
+Otherwise, a commit channel must descend from the recorded release source.
+
+## Operating it
+
+| You want to                                            | Do this                                                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Move an environment                                    | Run the **Release / Promote** workflow: pick the environment and release or commit                                                                           |
+| Roll back                                              | Pause reconciliation, then follow [Rollback](./upgrade#rollback). After the database matches the older release, promote that release with **allow-rollback** |
+| Keep Staging on a release or commit                    | Promote it with **freeze**                                                                                                                                   |
+| Let Staging follow `main` again                        | Promote a commit of `main` with **freeze** cleared. The next successful build moves it on. Promoting the commit that runs applies it again                   |
+| Reapply chart configuration                            | Edit `/etc/hephaestus/chart.yaml`: the next tick applies it. To apply an unchanged file again, promote the release or commit the host already runs |
+| Move a following host onto the commit's database image | Promote the commit with **refresh-database-image**                                                                                                           |
+| Prevent new reconciliation runs                        | Use the timer-disable command below                                                                                                                          |
+| See what a host runs                                   | Use the applied-record command below                                                                                                                         |
+| See what was promoted to an environment, and when      | Open the environment's deployment history on GitHub                                                                                                          |
+| Keep a release worktree while you work in it           | Lock it. See [What it keeps on disk](#what-it-keeps-on-disk)                                                                                                 |
+
+Timer-disable command:
+
+```bash
+sudo systemctl disable --now hephaestus-reconcile.timer
+```
+
+Applied-record command:
+
+```bash
+cat /var/lib/hephaestus/applied.json
+```
+
+:::caution[CAUTION: Pause reconciliation before manual changes]
+An active reconciliation can conflict with manual changes.
+Disable the timer before editing.
+Confirm that the service no longer runs with:
+
+```bash
+systemctl status hephaestus-reconcile.service
+```
+
+A disabled timer does not stop an active reconciliation.
+Re-enable the timer after recovery.
+:::
+
+A new promotion reapplies the chart configuration.
+The reconciler refuses a release checkout with modified tracked files.
+
+### What restarts the database
+
+An apply replaces a PostgreSQL Pod when its image or StatefulSet configuration changes.
+PostgreSQL recreation drops all database connections until the application services stop and return.
+Each default-branch commit rebuilds the PostgreSQL image to include Debian security updates.
+A host that follows commits therefore receives a new digest on each apply.
+Applying each digest would restart the database several times a day.
+The reconciler instead keeps the current image and applies the rest of the channel.
+
+On such a host, the database restarts in these cases:
+
+- The commit changes `docker/postgres/` or the workflows that build the image.
+- The host applies the first commit of a later day.
+  That day's security updates arrive within a day of the push that built them.
+- The host has no usable image record.
+  This includes a missing lock, or a checkout that cannot resolve the two commits.
+- You promote with **refresh-database-image**.
+  That takes the commit's image once.
+  The next automatic promotion carries it forward again.
+
+A release is applied exactly as its signed lock names it, so a release that rebuilt the image
+restarts the database.
+
+### What it keeps on disk
+
+Each applied release or commit gets a Git worktree under `/var/lib/hephaestus/releases/` and a lock under `/var/lib/hephaestus/release-locks/`.
+After a successful apply, the reconciler removes unnecessary worktrees with `git worktree remove`.
+It then removes the locks of releases with no worktree.
+It keeps these worktrees:
+
+- The release just applied.
+- The previous running release, so rollback starts from an existing worktree.
+  Promoting the running release again also keeps this previous release.
+- The worktree named by `/var/lib/hephaestus/tooling`.
+- A worktree locked with `git worktree lock` for manual work.
+- A worktree with files absent from its release, including modified, untracked, or ignored files.
+
+The disposable kubectl discovery cache does not keep a worktree.
+The reconciler sets `KUBECACHEDIR` to `/var/lib/hephaestus/kubernetes-cache` for kubectl and Helm.
+Before it checks for operator files, pruning removes untracked files from an old tree's `.kube/cache` directory.
+This also removes the cache from a tree that other operator files keep.
+
+The journal names each worktree the reconciler removes, and says why it keeps a locked worktree or
+one that holds files. Pruning deletes worktrees and lock files. It does not change persistent volumes or cluster Secrets.
+
+1. To keep a worktree during use, lock it.
+2. When you finish, unlock it:
+
+   ```bash
+   sudo git -C /var/lib/hephaestus/checkout worktree lock --reason "incident review" \
+     /var/lib/hephaestus/releases/<release>
+   sudo git -C /var/lib/hephaestus/checkout worktree unlock /var/lib/hephaestus/releases/<release>
+   ```
+
+   A worktree kept because of its files remains until you remove it.
+
+3. Save its files first.
+4. Use:
+
+   ```bash
+   sudo git -C /var/lib/hephaestus/checkout worktree remove --force <worktree>
+   ```
+
+A rollback to a pruned release creates its worktree again at the commit the host accepts for it.
+
+If pruning fails, the pass fails after the new release is running, recorded and its tooling
+adopted. The journal gives the reason. The next apply prunes everything that is still obsolete.
+
+Systemd runs one pass at a time.
+This prevents another pass from using a worktree that pruning removes.
+
+1. To run a pass manually, use:
+
+   ```bash
+   sudo systemctl start hephaestus-reconcile.service
+   ```
+
+2. Do not start the reconciler directly.
+
+## Watching it
+
+1. Set `HEPHAESTUS_METRICS_FILE` to a `.prom` file in an existing node_exporter textfile collector directory.
+
+After deployment succeeds, each run writes the metrics below.
+A run that only adopts the applied release's tooling leaves them unchanged:
+
+```text
+hephaestus_deploy_info{channel="staging",release="v1.2.3",channel_commit="…"} 1
+hephaestus_deploy_reconcile_success 1
+hephaestus_deploy_reconcile_timestamp_seconds …
+hephaestus_deploy_last_success_timestamp_seconds …
+```
+
+The group `hephaestus-pull-deploy` of the shipped [alert rules](./alert-rules) alerts on these metrics.
+It covers a failing reconciler, a reconciler that finishes no run, and absent metrics.
+`hephaestus_deploy_last_success_timestamp_seconds` records the last successful **apply**. An
+unchanged channel does not advance it, so its age is not a reconciliation-liveness check.
+
+A promotion waits until the public instance metadata, `/.well-known/hephaestus.json`, reports the requested version.
+This checks the version that the server serves. Use cluster readiness, reconciliation metrics and logs to verify the workloads.
+
+If the server does not report it within 15 minutes, the promotion fails and names the version that the server still reports.
+The host reports nothing to GitHub, so the run names the possible causes: a paused reconcile timer, a failed tick, or a refused channel.
+The host's metrics and journal tell which.
+
+To keep Staging on one build, promote it with **freeze**.
+If you only pause the timer, the promotion of each later build of `main` fails.
+
+A promotion also records a GitHub deployment of the release or commit that it promotes.
+The record names who requested the promotion.
+Its final state tells whether the public instance metadata reported the version.
+Its time is when the promotion ran, not when a host applied it.
+
+Host metrics remain the record of what each host runs.
+A skipped automatic promotion records no deployment.
+[Release Management § Deployment history](/contributor/release-management#deployment-history) lists the recorded fields.
+
+The promotion job summary explicitly names this boundary, including when a version check fails.
+It does not fetch host metrics.
+The textfile collector and authenticated monitoring access belong to the host, not the public application.
+A matching frontend version does not establish server, database, or integration readiness.
+
+## Check that it worked
+
+Do these steps on **each** participating host.
+
+1. Read the metrics file that `HEPHAESTUS_METRICS_FILE` names.
+   Confirm a fresh successful reconciliation: `hephaestus_deploy_reconcile_success` is `1`.
+2. Confirm that `hephaestus_deploy_info` names the expected release and channel commit.
+3. Inspect Pod and Job readiness.
+4. Inspect service logs.
+
+Do not expose management endpoints to replace this check with the public version check.
+
+## What it will not do
+
+**It does not restore a database.** A failed or stopped upgrade can leave some workloads updated. Schema
+migrations are forward-only. Older images may be incompatible with the migrated database. Promote a
+fix, or follow [Rollback](./upgrade#rollback) if database recovery is needed.
+
+**It manages the configured Helm release.** Other workloads remain under their own owners.

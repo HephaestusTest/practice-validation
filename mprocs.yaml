@@ -1,0 +1,5 @@
+procs:
+  server:
+    shell: vp run dev:server
+  webapp:
+    shell: vp run dev:webapp

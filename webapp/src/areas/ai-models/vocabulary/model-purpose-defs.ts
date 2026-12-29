@@ -1,0 +1,57 @@
+import { ListChecksIcon, MessagesSquareIcon } from "lucide-react";
+import {
+	type StatusDef,
+	UNKNOWN_STATUS_DEF,
+	statusValues,
+} from "@/components/patterns/status/status-def";
+
+import type { ModelAssignment } from "@/api/types.gen";
+
+export type ModelPurpose = ModelAssignment["purpose"];
+
+interface ModelPurposeDef {
+	title: string;
+	/** The name in a list that already says it is about models, such as a *Models* column. */
+	short: string;
+	noun: string;
+	description: string;
+	icon: StatusDef["icon"];
+	/** The glyph's colour, as a complete class string. Known kinds stay neutral. */
+	tone: string;
+}
+
+export const UNKNOWN_MODEL_PURPOSE_DEF: ModelPurposeDef = {
+	title: "Unknown model purpose",
+	short: "Unknown",
+	noun: "model for an unknown purpose",
+	description: UNKNOWN_STATUS_DEF.description,
+	icon: UNKNOWN_STATUS_DEF.icon,
+	tone: "text-muted-foreground",
+};
+
+// Model purposes are kinds, not states, so their registry has no status tone.
+export const MODEL_PURPOSE_DEFS = {
+	PRACTICE_REVIEW: {
+		title: "Practice reviews",
+		short: "Review",
+		noun: "review model",
+		description: "Checks connected project work and conversations against your practices.",
+		icon: ListChecksIcon,
+		tone: "text-foreground",
+	},
+	CONVERSATION: {
+		title: "Ask Hephaestus",
+		short: "Conversation",
+		noun: "conversation model",
+		description:
+			"Answers members in their conversations. Every member can ask once a conversation model is ready.",
+		icon: MessagesSquareIcon,
+		tone: "text-foreground",
+	},
+} satisfies Record<ModelPurpose, ModelPurposeDef>;
+
+export const MODEL_PURPOSES = statusValues(MODEL_PURPOSE_DEFS);
+
+export function isModelPurpose(value: string): value is ModelPurpose {
+	return Object.hasOwn(MODEL_PURPOSE_DEFS, value);
+}

@@ -1,0 +1,30 @@
+query LinkCommitsToMergeRequests($fullPath: ID!, $iids: [String!], $first: Int!, $after: String, $updatedAfter: Time) {
+    project(fullPath: $fullPath) {
+        mergeRequests(iids: $iids, first: $first, after: $after, updatedAfter: $updatedAfter, sort: UPDATED_DESC) {
+            pageInfo {
+                hasNextPage
+                endCursor
+            }
+            nodes {
+                id
+                iid
+                state
+                commitsWithoutMergeCommits(first: 100) {
+                    pageInfo {
+                        hasNextPage
+                        endCursor
+                    }
+                    nodes {
+                        sha
+                        authorEmail
+                        authorName
+                        author {
+                            id
+                            username
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

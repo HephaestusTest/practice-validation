@@ -1,0 +1,194 @@
+---
+title: Practice feedback schema
+description: The persisted shape of a practice result, its problems, and the feedback composed from them.
+---
+
+The [product vocabulary](./practice-feedback-language.mdx) owns result and feedback meanings.
+The [review glossary](./practice-review-glossary.mdx) owns review and runtime terms.
+[ADR 0085](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0085-an-observation-has-one-of-four-outcomes-and-standing-reads-the-newest-decision.md) records the model decision.
+The [generated schema](./database-schema.mdx) owns table and key inventories.
+
+## Definitions and identity
+
+A practice belongs to one workspace and points to its current practice version.
+Each version owns one immutable definition.
+Name and review digest are database-generated projections of that definition.
+Organization and feedback mode remain operational settings on the practice.
+
+Accounts identify people. Provider identities link accounts to provider logins.
+Membership joins an account to a workspace and retains its role and scope selection.
+A member who leaves has `left_at`. `last_left_at` keeps the time of the last leave, also after the member joins again. Leaving does not erase historical work.
+
+An item has a domain kind, a workspace and an adapter-owned identity.
+A file item has a repository parent and a path.
+A provider pull request review has the pull request item as its parent.
+The domain owns the item's version and role semantics.
+
+## Reviews and execution
+
+An item event records a change to an item.
+A review pins the item version and practice versions.
+It records an origin independently of its ITEM or SCAN kind.
+New requests need no synthetic event.
+Historical origin links can be absent after migration or actor erasure.
+
+A review can own many execution jobs.
+A scan executes bounded file jobs serially.
+Database indexes permit one active job per review and one active scan per workspace.
+Job cleanup does not remove the product review or its results.
+
+`review_practice` freezes the definition and complete method used for each practice.
+It also records the practice's effective feedback mode when the review admits its first observation of that practice.
+Standing skips an observation that was admitted in feedback mode Off or On request.
+A later mode change does not alter that record ([ADR 0118](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0118-a-workspace-keeps-its-practices-in-one-repository-and-a-trial-reviews-a-draft-practice-without-an-observation.md)).
+
+`review_item` owns the selected practice/item pairs and their proof references.
+Its stored states are LISTED, STAGED, JUDGED, REUSED and WITHHELD.
+`ReviewItemState` owns the transition table, and `ReviewItem` changes its state only through `stage`, `judge`, `reuse` and `withhold`.
+These methods refuse an illegal move.
+The one native writer moves only a staged pair to WITHHELD when its staged payload can no longer be used.
+
+```mermaid
+stateDiagram-v2
+    accTitle: Lifecycle of a review item
+    accDescr: A selected pair starts in LISTED, or in WITHHELD when its plan refuses it. A running attempt stages its candidate. Admission judges a listed or staged pair, a matching earlier result reuses a listed pair, and a refusal or failure withholds a listed or staged pair. JUDGED, REUSED and WITHHELD have no exit.
+    [*] --> LISTED: selection
+    [*] --> WITHHELD: plan refuses
+    LISTED --> STAGED: stage
+    LISTED --> JUDGED: judge
+    STAGED --> JUDGED: judge
+    LISTED --> REUSED: reuse
+    LISTED --> WITHHELD: withhold
+    STAGED --> WITHHELD: withhold
+    JUDGED --> [*]
+    REUSED --> [*]
+    WITHHELD --> [*]
+```
+
+After closure, a remaining LISTED pair is Not reviewed.
+An outcome and a membership state are different facts.
+
+Reused results keep their original producer review.
+Report queries therefore join through membership rather than only through `result.review_id`.
+The aggregate report contains no second copy of quotes or detailed proof.
+
+## Results and problems
+
+The [outcome contract](./practice-feedback-language.mdx#observation-outcomes) owns the four outcomes and their evidence requirements.
+Admission persists the result and its problems atomically.
+A refused child or citation withholds the entire candidate.
+The server never deletes a problem to turn a candidate into Met.
+
+The admission key is review, practice, item and developer.
+The current claim key is practice, item and developer, with null developers treated as equal.
+The newest ordered claim occupies that key until replacement, work change or removal ends it.
+Ordering uses review order time, result record time and review UUID text.
+Between two submitted versions of the same team item, the later submitted version wins before that order applies.
+An older incoming claim enters history as OUTRANKED.
+
+A current marked result still occupies the key.
+Readers exclude marked proof when appropriate. They do not resurrect an older claim.
+Neither INCORRECT nor ACCEPTED changes `ended_at`.
+Each mark requires a reason and has a remove-mark reverse action.
+
+`problem_lineage` records how each problem of an item review's result compares with the previous comparable result.
+The previous comparable result is the newest earlier result of the same practice, item and developer.
+Its version has the same [meaning key](./practice-catalog.mdx#meaning-key), and it is not outranked or marked incorrect.
+It can have another model method.
+Earlier releases compared no results of two methods and wrote no rows for them. These results stay not compared.
+
+A row names the newer result, the previous result and the problem on each side.
+New has no previous problem, and No longer present (`ABSENT`) has no newer problem.
+The seal writes the rows in the transaction that writes the result. Rows never change.
+
+There are no rows when there is no previous comparable result.
+A problem matches by its key, as in a scan's comparison.
+A problem with no key matches by the source and the normalized quote of its first citation.
+
+No longer present needs a judged result of a changed version with trusted coverage.
+It also needs the quoted texts to be gone from the newer review's capture.
+These are the texts of every earlier problem with the same identity under the same meaning key.
+The [problem states](./practice-feedback-language.mdx#problems-and-severity) define the four states.
+
+Each problem holds its identity (`problem.identity`), so a reader can tell that a problem came back in a later comparison.
+A row reads the identity from its problem: the newer problem, or the previous one when it is no longer present.
+The seal writes the identity of each problem.
+A problem sealed before this column gets its identity when a lineage row names it.
+A problem without a key and without a witness citation has no identity.
+
+`feedback_thread_resolution` holds the Mentor's decision for one workspace, item and thread.
+It names the copy whose note starts the thread in the newest revision that owns it.
+It records when the decision changed and why the Mentor stopped it.
+A person's change, a removed thread or a reply after the note stops changes for good.
+
+Join `thread_message` on `workspace_id` and `id` to read the delivery record.
+It holds the generation, the requested state (`wanted`) and the confirmed state (`seen`).
+True means resolved and false means open.
+When the Mentor withdraws a resolve before it starts, both values are null.
+A decision with a `stop_reason` is stopped. Otherwise the change is pending if `wanted IS DISTINCT FROM seen` and done if they match.
+
+Before the write, Delivery records the provider account (`actor`), the provider and whether it can reopen the thread.
+`resolve_written` records that a resolve could have reached the provider since the last confirmed reopen.
+Deleting the copy deletes the decision and its message.
+
+Historical evidence uses `evidence_version=0` and retains unknown fields.
+New admission requires version 1.
+It never constructs strict current proof from missing historical coverage, roles or quotations.
+Archived proof cannot support scan reuse.
+
+## Feedback and delivery
+
+Feedback names one developer and one destination.
+Several distinct pieces can share a review, developer and destination.
+Each retains its own words, responses and UUID.
+
+The basis joins feedback to results and optional problems.
+Composite foreign keys enforce the same workspace and developer on both parents.
+A problem reference must belong to the named result.
+A developerless result cannot support feedback.
+
+`review.checks.feedbackComposition` retains each feedback proposal's exact support per copy and its quiet decisions with prior-advice witness IDs.
+The same record retains the primary result and any explicit conversation replacement target.
+Preparation rejects a replay that changes this record.
+For a public piece, the record also retains the publication context that the history read issued.
+The server sets it from the preparation request, and the composer cannot set it.
+These records share the review's existing JSON limit and require no additional table.
+
+The runtime passes practice-page title, body and next step through the practices SPI.
+Feedback preparation renders these fields inside the practices module.
+
+Feedback preparation persists the basis and physical copies before provider access.
+An on-work send owns lease and reconciliation state.
+Copy text, anchors and write identity become immutable after a write begins.
+Historical provider write keys and markers remain exact.
+New copies use their UUID as their write key.
+
+A confirmed copy records its provider reference and appearance time.
+An unresolved sibling keeps the parent Unconfirmed without erasing the confirmed time.
+Readback can establish FOUND, ABSENT or UNKNOWN.
+A write can start again only when the provider never took it.
+A copy that a complete read did not find is never written again.
+Unknown visibility never authorizes another POST.
+
+Practice-page delivery uses the feedback record's first authenticated developer read time.
+Conversation delivery requires actual shown words in a completed turn.
+A result link alone is not delivery.
+
+A stored withdrawal hides a private card. It changes no delivery history and no result outcome.
+A response keeps resolution and usefulness as independent dimensions.
+Its history is append-only, including a clear marker when the developer removes the response.
+
+## Source access and erasure
+
+A persisted row does not grant source access.
+Read projections apply tenancy, owner, consent and source permissions.
+Unavailable text does not mean the result has no problems.
+Safe counts and outcome facts can remain visible while words and evidence are absent.
+
+Erasure removes dependent feedback and proof before membership.
+It also removes source-person proof in reviews about another developer or about no developer.
+PostgreSQL records evidence erasure.
+Evidence-copy receipts keep pending sandbox cleanup identities after parent deletion.
+Audit actors can become null without changing their recorded action.
+
+The [data map](/admin/dsms/personal-data-map) owns retention, export and erasure procedures.
