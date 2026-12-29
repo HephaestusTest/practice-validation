@@ -1,0 +1,130 @@
+{
+	"$schema": "../node_modules/oxlint/configuration_schema.json",
+
+	// The application layer owns the shared React Compiler, Vitest and Storybook policy.
+	"extends": ["../oxlint.app.jsonc"],
+
+	// Named here because `load-config.ts` drops a base's `jsPlugins` on the object path (`AGENTS.md`
+	// § Lint and format).
+	"jsPlugins": ["../webapp/tools/oxlint/index.ts"],
+
+	// `webextensions` declares `chrome`; the extension itself reaches the API through `wxt/browser`.
+	"env": { "browser": true, "webextensions": true, "es2022": true },
+	"settings": { "react": { "version": "19.2" } },
+
+	"ignorePatterns": [
+		// Generated.
+		"src/api",
+		// Build output.
+		".output",
+		".wxt",
+		"playwright-report",
+		"storybook-static"
+	],
+
+	"overrides": [
+		{
+			"files": ["src/components/conversation/**/*.{ts,tsx}"],
+			"excludeFiles": ["**/*.stories.tsx", "**/*.test.{ts,tsx}"],
+			"rules": { "hephaestus/conversation-catalog-copy": "error" }
+		},
+		{
+			// The configs reach the webapp's lint loader and the root manifest, across the tree boundary
+			// no alias spans.
+			"files": ["vite.config.ts", "wxt.config.ts"],
+			"rules": { "import/no-relative-parent-imports": "off" }
+		},
+		{
+			// UI text follows the product voice of the writing standard in all of `src`. The next entry turns the rule off
+			// for tests, which assert on text.
+			"files": ["src/**"],
+			"rules": { "hephaestus/ui-text-voice": "error" }
+		},
+		{
+			"files": ["**/*.test.ts", "**/*.test.tsx"],
+			"rules": { "hephaestus/ui-text-voice": "off" }
+		},
+		{
+			// Views, content script and worker only; the configs and the Playwright tree run on Node.
+			"files": ["src/**"],
+			"rules": {
+				"hephaestus/no-unsafe-definition-lookup": "error",
+				// Every request goes through the worker's generated client (`src/background/api.ts`).
+				"no-restricted-globals": [
+					"error",
+					{ "name": "fetch", "message": "Requests go through the worker's generated client." },
+					{
+						"name": "XMLHttpRequest",
+						"message": "Requests go through the worker's generated client."
+					}
+				]
+			}
+		},
+		{
+			// ADR 0170 decision 7: a tool registers in the page's own scripts, so on GitHub, GitLab or Figma
+			// that site's scripts could call it and read the person's feedback. The extension registers none.
+			"files": ["src/**"],
+			"rules": {
+				"no-restricted-imports": [
+					"error",
+					{
+						"paths": [
+							{
+								"name": "react",
+								"importNames": ["useMemo", "useCallback", "memo", "forwardRef"],
+								"allowTypeImports": true,
+								"message": "React Compiler memoises at build time; `ref` is a plain prop in React 19."
+							},
+							{
+								"name": "@storybook/react",
+								"message": "Import story types from the framework package `@storybook/react-vite`, not the renderer `@storybook/react`."
+							}
+						],
+						"patterns": [
+							{
+								"regex": "^(?:[~@]/api/|(?:\\.\\.?/)+api/)sdk\\.gen(?:\\.[jt]s)?$",
+								"importNames": ["getOwnPracticePageFeedback"],
+								"message": "Reading the practice page delivers feedback. Use the work-feedback operation in the extension."
+							},
+							{
+								"group": ["@ui-sdk/*/agent"],
+								"message": "The extension registers no page tools on a provider's page (ADR 0170 decision 7)."
+							}
+						]
+					}
+				],
+				"no-restricted-properties": [
+					"error",
+					{
+						"object": "document",
+						"property": "modelContext",
+						"message": "The extension registers no page tools on a provider's page (ADR 0170 decision 7)."
+					},
+					{
+						"object": "navigator",
+						"property": "modelContext",
+						"message": "The extension registers no page tools on a provider's page (ADR 0170 decision 7)."
+					}
+				]
+			}
+		},
+		{
+			// Options replace rather than merge, so the test files restate the `src/**` globals.
+			"files": ["src/**/*.test.ts", "src/**/*.test.tsx"],
+			"rules": {
+				"no-restricted-globals": [
+					"error",
+					{ "name": "fetch", "message": "Requests go through the worker's generated client." },
+					{
+						"name": "XMLHttpRequest",
+						"message": "Requests go through the worker's generated client."
+					},
+					{
+						"name": "setTimeout",
+						"message": "A test waits for an event, not for elapsed time: fake timers, vi.waitFor, expect.poll or a promise the code resolves. Suppress with the reason only when the elapsed time is the behavior under test, or when fake timers are on."
+					}
+				]
+			}
+		}
+	]
+}

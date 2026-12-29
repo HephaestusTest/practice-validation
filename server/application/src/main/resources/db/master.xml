@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <preConditions onFail="HALT" onError="HALT" onFailMessage="Database prerequisites failed. PostgreSQL 18 or 19 is required. This database is on a Hephaestus release before 1.0.0-rc.31, and this release upgrades from 1.0.0-rc.31 or later: install 1.0.0-rc.31 and complete its upgrade first. A new installation needs an empty database. For a local database, run vp run dev:reset. Follow the upgrade guide: https://docs.hephaestus.build/admin/upgrade.">
+        <dbms type="postgresql"/>
+        <!-- A bundled 18 cluster keeps running until its operator upgrades it to 19 (ADR 0189). -->
+        <sqlCheck expectedResult="1">SELECT count(*) WHERE current_setting('server_version_num')::integer / 10000 IN (18, 19)</sqlCheck>
+        <!-- Global preconditions also run before changeLogSyncToTag; changeset preconditions do not. -->
+        <or>
+            <not>
+                <tableExists tableName="databasechangelog"/>
+            </not>
+            <sqlCheck expectedResult="0">SELECT count(*) FROM databasechangelog</sqlCheck>
+            <!-- The identity that the starting schema carries. A database on 1.0.0-rc.31 or later has it. -->
+            <changeSetExecuted id="1797610202665-2" author="hephaestus"
+                               changeLogFile="db/changelog/next/20261218161002-fix-private-answer-fails-on-revoked-team-evidence.xml"/>
+        </or>
+    </preConditions>
+    <include file="./changelog/1.0.0/baseline.xml" relativeToChangelogFile="true"/>
+    <includeAll path="./changelog/next" relativeToChangelogFile="true" errorIfMissingOrEmpty="false" endsWithFilter=".xml" maxDepth="1"/>
+</databaseChangeLog>

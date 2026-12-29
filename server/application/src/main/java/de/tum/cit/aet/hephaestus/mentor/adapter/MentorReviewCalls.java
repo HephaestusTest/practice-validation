@@ -1,0 +1,34 @@
+package de.tum.cit.aet.hephaestus.mentor.adapter;
+
+import de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls;
+import de.tum.cit.aet.hephaestus.mentor.spi.ReviewModelCalls;
+import de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnAgentRuntime;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+/**
+ * A sealed review's mentor calls, on the attempt's frozen route as it routes now ({@link MentorReviewRoutes#current}).
+ * The gateway applies every rule of a model call ({@link RunModelCalls}).
+ */
+@Component
+@ConditionalOnAgentRuntime
+@RequiredArgsConstructor
+class MentorReviewCalls implements ReviewModelCalls {
+    private final MentorReviewRoutes routes;
+    private final RunModelCalls calls;
+
+    @Override
+    public Answer ask(Call call) {
+        var route = routes.current(call.scope(), call.review(), call.route()).orElse(null);
+        if (route == null) return new Answer.Refused("ROUTE_CHANGED", true);
+        return MentorPersonalCalls.answer(calls.ask(new RunModelCalls.Call(
+                call.attemptId(),
+                call.leaseEpoch(),
+                call.review().reviewId(),
+                call.deadline(),
+                route,
+                MentorPersonalCalls.prompt(call.prompt()),
+                call.prompt().session().name(),
+                call.lean())));
+    }
+}

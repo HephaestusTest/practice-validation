@@ -1,0 +1,92 @@
+.region {
+	--toast-gap: 0.5rem;
+
+	/* Keep the newest message at the bottom when the stack outgrows the viewport. */
+	flex-direction: column-reverse;
+	width: min(26rem, 100%);
+	height: var(--visual-viewport-height, 100dvh);
+	padding: 1rem;
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	pointer-events: none;
+}
+
+.region [data-slot="toast-list"] {
+	position: relative;
+	flex: none;
+	pointer-events: auto;
+	height: calc(
+		var(--toast-stack-height, 0px) + max(0, var(--toast-count, 0) - 1) * var(--toast-gap)
+	);
+}
+
+.region:has(.toast[data-ending-style]) {
+	/* Keep the departing toast clear of the toasts closing up around it. */
+	--stack-delay: 120ms;
+}
+
+.toast {
+	--stack-position: calc(
+		-1 * (var(--toast-offset, 0px) + var(--toast-index, 0) * var(--toast-gap))
+	);
+
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: 0;
+	z-index: calc(10 - var(--toast-index, 0));
+	pointer-events: auto;
+	translate: var(--toast-swipe-x, 0px) calc(var(--stack-position) + var(--toast-swipe-y, 0px));
+	transition:
+		translate 180ms var(--ease-enter) var(--stack-delay, 0ms),
+		opacity 180ms var(--ease-enter);
+}
+
+.toast[data-starting-style] {
+	opacity: 0;
+	transition: none;
+}
+
+.toast[data-ending-style] {
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		translate 120ms var(--ease-exit),
+		opacity 120ms var(--ease-exit);
+}
+
+.toast[data-ending-style]:not([data-front]) {
+	z-index: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.toast[data-front][data-starting-style] {
+		translate: 0 calc(var(--stack-position) + 1rem);
+	}
+
+	.toast[data-front][data-ending-style] {
+		translate: 0 calc(var(--stack-position) + 0.5rem);
+	}
+
+	.toast[data-ending-style][data-swipe-direction="right"] {
+		translate: calc(100% + 1rem) var(--stack-position);
+	}
+
+	.toast[data-ending-style][data-swipe-direction="left"] {
+		translate: calc(-100% - 1rem) var(--stack-position);
+	}
+
+	.toast[data-ending-style][data-swipe-direction="down"] {
+		translate: 0 calc(var(--stack-position) + 100% + 1rem);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.toast,
+	.toast[data-ending-style] {
+		transition-property: opacity;
+	}
+}
+
+.toast:is([data-swiping], :focus-within:not([data-ending-style])) {
+	transition: none;
+}

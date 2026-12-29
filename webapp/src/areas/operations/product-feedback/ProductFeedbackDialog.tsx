@@ -1,0 +1,333 @@
+import type { InputController } from "@ui-sdk/core/input";
+import { CircleAlertIcon, MessageSquarePlus, Minus, XIcon } from "lucide-react";
+import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
+
+import type { FeedbackRequest } from "@/api/types.gen";
+import { Alert, AlertAction, AlertDescription, AlertRegion } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogForm,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import {
+	Field,
+	FieldContent,
+	FieldDescription,
+	FieldError,
+	FieldLabel,
+	FieldSet,
+} from "@/components/ui/field";
+import { Kbd } from "@/components/ui/kbd";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+	FEEDBACK_SHORTCUT,
+	useFocusedShortcut,
+	SEND_SHORTCUT,
+	shortcutAria,
+	shortcutLabel,
+} from "@/lib/keyboard-shortcuts";
+import { formatNumber } from "@/lib/numbers";
+import { hasText } from "@/lib/text";
+
+import { SHARING_COPY } from "./sharing-copy";
+
+/** The server's `FeedbackRequest` limits; a longer value is refused, so the sender never sees a cut. */
+export const MESSAGE_MAX_LENGTH = 5000;
+const EMPTY_MESSAGE = "Write your feedback before sending.";
+export const PAGE_PATH_MAX_LENGTH = 500;
+/** The counter appears once this many characters are left, not before: a count nobody is near is noise. */
+const COUNTER_THRESHOLD = 500;
+
+/**
+ * What the composer can offer about a public issue. `off`: the instance does not file to GitHub.
+ * `private`: reports become private issues, because there is no public repository. `public`: the
+ * person can tick the box; `remembered` is their earlier tick. No state blocks Send: a report whose
+ * box was not shown stays private.
+ */
+export type ProductFeedbackSharingChoice =
+	| { status: "loading" }
+	| { status: "error" }
+	| { status: "off" }
+	| { status: "private" }
+	| { status: "public"; remembered: boolean };
+
+/**
+ * `open`: the panel shows. `minimized`: only a bar in the corner shows. `closed`: nothing shows.
+ * The draft survives all three; only an accepted send clears it.
+ */
+export type ProductFeedbackComposerView = "open" | "minimized" | "closed";
+
+/** True whatever the instance shares: the server saves each report for its admins before anything else. */
+const ADMINS_READ = "Your instance admins can read this report, with your name and email address.";
+
+/** Where else a report goes, said before Send, from what the instance does with it. */
+function destinationCopy(sharing: ProductFeedbackSharingChoice): string {
+	if (sharing.status === "off") {
+		return "They can later send it to GitHub as a private issue, without your name. An AI model then drafts that issue.";
+	}
+	if (sharing.status === "private") {
+		return "An AI model drafts a private GitHub issue for the Hephaestus maintainers. Your name and email address stay on this instance.";
+	}
+	if (sharing.status === "public") {
+		return "An AI model drafts a GitHub issue for the Hephaestus maintainers. It stays private unless you select the public option below.";
+	}
+	return "It stays private. An AI model may draft a private GitHub issue for the Hephaestus maintainers.";
+}
+
+export interface ProductFeedbackDialogProps {
+	view: ProductFeedbackComposerView;
+	onViewChange: (view: ProductFeedbackComposerView) => void;
+	/** The page's route, such as `/w/$workspaceSlug/work`, never its address: no workspace slug or id. */
+	pagePath?: string;
+	sharing: ProductFeedbackSharingChoice;
+	pending: boolean;
+	error?: string;
+	/** Resolves to whether the submission was accepted; the draft is cleared only then. */
+	onSubmit: (request: FeedbackRequest) => Promise<boolean>;
+	reportsLink: ReactNode;
+	/** The control that opens the form; Close returns focus there. */
+	returnFocus?: RefObject<HTMLElement | null>;
+	/** Lets the opener return to the draft while the panel stays open. */
+	messageController?: InputController;
+}
+
+/**
+ * A non-modal panel docked in the bottom-right corner. The person reports on the page they are
+ * looking at, so the page stays visible and usable: no backdrop, no blur, no focus trap, and a press
+ * on the page does not dismiss it. A modal dialog was rejected because it hid the very screen the
+ * report is about. Kept mounted by the header so closing or navigating inside the app preserves the
+ * draft.
+ */
+export function ProductFeedbackDialog({
+	view,
+	onViewChange,
+	pagePath,
+	sharing,
+	pending,
+	error,
+	onSubmit,
+	reportsLink,
+	returnFocus,
+	messageController,
+}: ProductFeedbackDialogProps) {
+	const id = useId();
+	const form = useRef<HTMLFormElement>(null);
+	useFocusedShortcut(form, view === "open" ? SEND_SHORTCUT.keys[0] : null, () =>
+		form.current?.requestSubmit(),
+	);
+	const draftButton = useRef<HTMLButtonElement>(null);
+	const [message, setMessage] = useState("");
+	// A resumed draft still describes its original page, even after navigation to report history.
+	const [draftPage, setDraftPage] = useState<string>();
+	const [shareChoice, setShareChoice] = useState<boolean>();
+
+	const attachedPage = draftPage ?? pagePath;
+	const share = shareChoice ?? (sharing.status === "public" && sharing.remembered);
+
+	const remaining = MESSAGE_MAX_LENGTH - message.length;
+	// An empty form has no draft to keep in the corner, so setting it aside closes it.
+	const setAside = () => onViewChange(hasText(message) ? "minimized" : "closed");
+	const submit = async () => {
+		if (pending || !message.trim()) {
+			return;
+		}
+		const accepted = await onSubmit({
+			kind: "FEEDBACK",
+			message: message.trim(),
+			pagePath: attachedPage,
+			// Explicit for each report: a box the person did not see never publishes by a remembered choice.
+			share: sharing.status === "public" && share,
+		});
+		if (accepted) {
+			setMessage("");
+			setDraftPage(undefined);
+			setShareChoice(undefined);
+		}
+	};
+	return (
+		<>
+			{view === "minimized" && (
+				// Above the corner where toasts appear, so a toast never covers the draft.
+				<div className="fixed right-4 bottom-20 z-50">
+					<Button
+						ref={draftButton}
+						variant="outline"
+						shape="pill"
+						size="lg"
+						className="shadow-lg"
+						onClick={() => onViewChange("open")}
+					>
+						<MessageSquarePlus data-icon="inline-start" aria-hidden />
+						Feedback draft
+					</Button>
+				</div>
+			)}
+			{/* Not modal, so UI SDK hears Escape only while focus is in the panel, and a press on the page
+			    leaves it open. */}
+			<Dialog
+				open={view === "open"}
+				modal={false}
+				onOpenChange={(next, details) => {
+					if (next) {
+						onViewChange("open");
+						return;
+					}
+					if (details.reason === "escape-key") {
+						setAside();
+						return;
+					}
+					onViewChange("closed");
+				}}
+			>
+				<DialogContent
+					data-slot="product-feedback-composer"
+					initialFocus="textarea"
+					finalFocus={() => draftButton.current ?? returnFocus?.current}
+					placement="docked"
+					showCloseButton={false}
+				>
+					<DialogForm
+						noValidate={false}
+						ref={form}
+						aria-busy={pending}
+						onSubmit={(event) => {
+							event.preventDefault();
+							void submit();
+						}}
+					>
+						<div className="flex shrink-0 items-center gap-2 border-b py-2 pr-2 pl-4">
+							<DialogTitle className="flex min-w-0 flex-1 items-center gap-2 text-base leading-none font-medium">
+								Send feedback
+								<Kbd aria-hidden className="pointer-coarse:hidden">
+									{shortcutLabel(FEEDBACK_SHORTCUT)}
+								</Kbd>
+							</DialogTitle>
+							<Tooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											type="button"
+											variant="ghost"
+											size="icon-sm"
+											aria-label="Minimize"
+											onClick={setAside}
+										/>
+									}
+								>
+									<Minus />
+								</TooltipTrigger>
+								<TooltipContent>Minimize</TooltipContent>
+							</Tooltip>
+							<Tooltip>
+								<TooltipTrigger
+									render={
+										<DialogClose
+											render={
+												<Button type="button" variant="ghost" size="icon-sm" aria-label="Close" />
+											}
+										/>
+									}
+								>
+									<XIcon />
+								</TooltipTrigger>
+								<TooltipContent>Close</TooltipContent>
+							</Tooltip>
+						</div>
+						<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4">
+							<DialogDescription>
+								{ADMINS_READ} {destinationCopy(sharing)}
+							</DialogDescription>
+							<FieldSet disabled={pending} className="gap-6">
+								<Field>
+									<FieldLabel>Your feedback</FieldLabel>
+									<Textarea
+										controller={messageController}
+										id={`${id}-message`}
+										name="message"
+										autoComplete="off"
+										required
+										value={message}
+										maxLength={MESSAGE_MAX_LENGTH}
+										className="min-h-32"
+										placeholder="What happened, or what would you change?"
+										onChange={(event) => {
+											const next = event.target.value;
+											// A required textarea accepts spaces. Treat a blank report like an empty one.
+											event.currentTarget.setCustomValidity(next.trim() ? "" : EMPTY_MESSAGE);
+											setDraftPage((previous) =>
+												hasText(next) ? (previous ?? pagePath) : undefined,
+											);
+											setMessage(next);
+										}}
+									/>
+									<FieldDescription>
+										Leave out passwords and other people’s personal details.
+										{attachedPage !== undefined &&
+											" Hephaestus includes the page where you started this report and the app version."}
+									</FieldDescription>
+									<span
+										aria-live="polite"
+										className="text-xs text-muted-foreground tabular-nums empty:sr-only"
+									>
+										{remaining <= COUNTER_THRESHOLD && `${formatNumber(remaining)} characters left`}
+									</span>
+									<FieldError>{EMPTY_MESSAGE}</FieldError>
+								</Field>
+								{sharing.status === "loading" && <SharingSkeleton />}
+								{sharing.status === "public" && (
+									<Field orientation="horizontal">
+										<Checkbox checked={share} onCheckedChange={setShareChoice} />
+										<FieldContent>
+											<FieldLabel>{SHARING_COPY.label}</FieldLabel>
+											<FieldDescription>{SHARING_COPY.detail}</FieldDescription>
+										</FieldContent>
+									</Field>
+								)}
+							</FieldSet>
+							<AlertRegion priority="assertive">
+								{hasText(error) && (
+									<Alert variant="destructive">
+										<CircleAlertIcon aria-hidden />
+										<AlertDescription>{error}</AlertDescription>
+										<AlertAction>{reportsLink}</AlertAction>
+									</Alert>
+								)}
+							</AlertRegion>
+						</div>
+						<div className="flex shrink-0 justify-end border-t bg-muted/50 px-4 py-3">
+							<Button
+								pending={pending}
+								type="submit"
+								aria-keyshortcuts={shortcutAria(SEND_SHORTCUT)}
+								data-agent-confirm="Sends your report about Hephaestus to the admins of this instance."
+							>
+								{pending ? "Sending…" : "Send"}
+								{!pending && (
+									<span aria-hidden className="text-xs pointer-coarse:hidden">
+										{shortcutLabel(SEND_SHORTCUT)}
+									</span>
+								)}
+							</Button>
+						</div>
+					</DialogForm>
+				</DialogContent>
+			</Dialog>
+		</>
+	);
+}
+
+function SharingSkeleton() {
+	return (
+		<>
+			<span className="sr-only">Loading the sharing option…</span>
+			<Skeleton className="h-16 w-full" />
+		</>
+	);
+}

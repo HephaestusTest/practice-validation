@@ -1,0 +1,200 @@
+---
+import conversationDark from "@images/readme/landing-hero-dark.webp";
+import conversationLight from "@images/readme/landing-hero-light.webp";
+import Footer from "@/components/footer.astro";
+import { Home } from "@/components/home";
+import Layout from "@/layouts/layout.astro";
+import { BASE } from "@/lib/site";
+
+const base = BASE;
+
+const guides = [
+	{
+		title: "User guide",
+		audience: "You use Hephaestus",
+		description: "Set a goal, start a conversation and learn from your work.",
+		to: "/user/overview",
+		links: [
+			{ label: "Getting started", to: "/user/getting-started" },
+			{ label: "Personal goal", to: "/user/our-work" },
+			{ label: "Practice profile", to: "/user/practice-profile" },
+			{ label: "Activity", to: "/user/activity" },
+			{ label: "Practice feedback", to: "/user/ai-code-review" },
+			{ label: "Ask Hephaestus", to: "/user/ask-hephaestus" },
+			{ label: "Chrome extension", to: "/user/browser-extension" },
+		],
+	},
+	{
+		title: "Admin guide",
+		audience: "You run a deployment",
+		description: "Install it, connect a source and an AI provider, and keep it healthy.",
+		to: "/admin/overview",
+		links: [
+			{ label: "Install with Helm", to: "/admin/kubernetes" },
+			{ label: "Connect an AI provider", to: "/admin/ai-providers" },
+			{ label: "Practice catalog", to: "/admin/practice-catalog" },
+		],
+	},
+	{
+		title: "Contributor guide",
+		audience: "You change the code",
+		description: "Set up the services, follow the standards, and ship a change.",
+		to: "/contributor/overview",
+		links: [
+			{ label: "Local development", to: "/contributor/local-development" },
+			{ label: "Coding guidelines", to: "/contributor/coding-guidelines" },
+			{ label: "Release management", to: "/contributor/release-management" },
+		],
+	},
+];
+
+const features = [
+	{
+		title: "Your Goal",
+		description:
+			"Choose what to get better at. You decide which workspace can use your goal in private answers in the app.",
+		cta: { label: "Set a goal", to: "/user/our-work#your-goal" },
+	},
+	{
+		title: "Ask Hephaestus",
+		description:
+			"Practice a conversation or weigh two options. Come back after the meeting and talk through what happened.",
+		cta: { label: "Start a conversation", to: "/user/ask-hephaestus" },
+	},
+	{
+		title: "Mentoring plans",
+		description:
+			"If your workspace publishes a plan for you, see your next milestone and adjust the date to fit your work.",
+		cta: { label: "Track milestones", to: "/user/your-mentoring-plans" },
+	},
+	{
+		title: "Your Team’s Practices",
+		description:
+			"A practice is a way of working your team agrees on, such as testing a change. Choose practices from the catalog or write your own.",
+		cta: { label: "Practice catalog", to: "/admin/practice-catalog" },
+	},
+	{
+		title: "Feedback on Your Work",
+		description:
+			"See what Hephaestus noticed in a change and check the evidence. Ask why, suggest another explanation or request a new review after you make a change.",
+		cta: { label: "See an example of feedback", to: "/user/practice-feedback-example" },
+	},
+	{
+		title: "Practice Profile",
+		description:
+			"When your workspace reviews practices, your Practice profile shows recurring feedback and what is going well in your reviewed work.",
+		cta: { label: "Practice profile", to: "/user/practice-profile" },
+	},
+];
+---
+
+<Layout canonical={base}>
+	<Home client:load pathname={Astro.url.pathname} params={Astro.params}>
+		<main class="flex-1">
+			<header class="mx-auto grid max-w-(--fd-layout-width) items-center gap-10 px-4 py-14 lg:grid-cols-2">
+				<div>
+					<p class="text-fd-primary mb-3 text-sm font-medium">Open source · from TUM</p>
+					<h1 class="mb-5 text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
+						Your personal AI mentor.
+					</h1>
+					<p class="mb-2 text-xl font-medium">Hephaestus gets to know you and helps you grow.</p>
+					<p class="text-fd-muted-foreground mb-8 text-lg">
+						Set a goal, talk through a decision, or practice a difficult conversation.
+					</p>
+					<div class="flex flex-wrap gap-3">
+						<a
+							class="bg-fd-primary text-fd-primary-foreground rounded-lg px-4 py-2.5 font-medium"
+							href={`${base}user/ask-hephaestus#try-something-out`}
+						>
+							What can I ask?
+						</a>
+						<a
+							class="border-fd-border rounded-lg border px-4 py-2.5 font-medium"
+							href={`${base}user/overview`}
+						>
+							Read the user guide
+						</a>
+					</div>
+					<p class="text-fd-muted-foreground mt-8 max-w-prose text-sm">
+						You choose which AI can answer your questions. AI can make mistakes. Check its answers
+						against your work. Feedback comes without scores, grades or ranks.{" "}
+						<a class="text-fd-primary" href={`${base}user/privacy#who-can-see-what`}>
+							See who can see what
+						</a>
+					</p>
+				</div>
+				<figure class="mx-auto w-full max-w-xl">
+					<img
+						class="h-auto w-full dark:hidden"
+						src={conversationLight.src}
+						width={conversationLight.width}
+						height={conversationLight.height}
+						alt="You practice pushing back on a deadline. You offer charts today and filters on Friday. Hephaestus asks how you would find out what the customer needs for the demo."
+					/>
+					<img
+						class="hidden h-auto w-full dark:block"
+						src={conversationDark.src}
+						width={conversationDark.width}
+						height={conversationDark.height}
+						alt="You practice pushing back on a deadline. You offer charts today and filters on Friday. Hephaestus asks how you would find out what the customer needs for the demo."
+					/>
+				</figure>
+			</header>
+			<section class="mx-auto max-w-(--fd-layout-width) px-4 py-10">
+				<h2 class="mb-1 text-2xl font-semibold">Pick the guide that matches your role</h2>
+				<p class="text-fd-muted-foreground mb-6">
+					You can also{" "}
+					<a class="text-fd-primary" href={`${base}user/integrations#what-connects-to-a-workspace`}>
+						see which services connect to a workspace
+					</a>
+					.
+				</p>
+				<div class="grid gap-4 md:grid-cols-3">
+					{guides.map((guide) => (
+						<div class="border-fd-border bg-fd-card rounded-xl border p-5">
+							<p class="text-fd-muted-foreground mb-1 text-sm">{guide.audience}</p>
+							<h3 class="mb-2 text-lg font-semibold">
+								<a class="hover:text-fd-primary" href={`${base}${guide.to.slice(1)}`}>
+									{guide.title}
+								</a>
+							</h3>
+							<p class="text-fd-muted-foreground mb-4 text-sm">{guide.description}</p>
+							<ul class="space-y-1.5 text-sm">
+								{guide.links.map((link) => (
+									<li>
+										<a class="text-fd-primary hover:underline" href={`${base}${link.to.slice(1)}`}>
+											{link.label}
+										</a>
+									</li>
+								))}
+							</ul>
+						</div>
+					))}
+				</div>
+			</section>
+			<section
+				class="mx-auto max-w-(--fd-layout-width) px-4 pt-6 pb-16"
+				aria-labelledby="homepage-features-heading"
+			>
+				<h2 id="homepage-features-heading" class="mb-6 text-2xl font-semibold">
+					Features
+				</h2>
+				<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+					{features.map((feature) => (
+						<div class="border-fd-border flex flex-col rounded-xl border p-5">
+							<h3 class="mb-2 font-semibold">{feature.title}</h3>
+							<p class="text-fd-muted-foreground mb-4 flex-1 text-sm">{feature.description}</p>
+							<a
+								class="text-fd-primary text-sm font-medium hover:underline"
+								href={`${base}${feature.cta.to.slice(1)}`}
+							>
+								{feature.cta.label}
+							</a>
+						</div>
+					))}
+				</div>
+			</section>
+		</main>
+		<Footer />
+	</Home>
+</Layout>

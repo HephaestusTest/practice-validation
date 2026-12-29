@@ -1,0 +1,509 @@
+---
+title: Workspace-Scoped Endpoints
+description: How to build tenant-aware controllers that route through /workspaces/{slug}.
+---
+
+Scope every API endpoint that operates on workspace data to a workspace slug. This keeps tenants isolated and enables per-workspace authorization.
+
+## Quick Start
+
+```java
+@WorkspaceScopedController          // auto-prefixes routes with /workspaces/{workspaceSlug}
+@TeamOnly                           // or @PersonalAllowed: see Workspace kinds
+@RequestMapping("/teams")           // becomes /workspaces/{slug}/teams
+@RequiredArgsConstructor
+public class TeamController {
+
+    private final TeamService teamService;
+
+    @GetMapping
+    public List<TeamDTO> list(WorkspaceContext ctx) {   // injected by framework
+        return teamService.findByWorkspace(ctx.id());
+    }
+
+    @PostMapping
+    @RequireAtLeastWorkspaceAdmin   // only ADMIN or OWNER can create
+    public TeamDTO create(WorkspaceContext ctx, @RequestBody CreateTeamDTO dto) {
+        return teamService.create(ctx.id(), dto);
+    }
+}
+```
+
+The filter resolves the slug and checks workspace access. Controllers and repository queries must still
+scope their operations to the supplied workspace.
+
+## What You Get
+
+| Annotation                         | Effect                                                  |
+| ---------------------------------- | ------------------------------------------------------- |
+| `@WorkspaceScopedController`       | Adds `/workspaces/{workspaceSlug}` prefix to all routes |
+| `@TeamOnly`                        | Serves team workspaces only                             |
+| `@PersonalAllowed`                 | Also serves a personal space, to its owner              |
+| `WorkspaceContext` parameter       | Auto-injected with workspace ID, slug, and user's roles |
+| `@RequireAtLeastWorkspaceAdmin`    | Requires ADMIN or OWNER role                            |
+| `@RequireWorkspaceAdminMembership` | Requires an ADMIN or OWNER membership, not elevation    |
+| `@RequireWorkspaceOwner`           | Requires OWNER role only                                |
+
+## IDs of shared provider rows
+
+Workspaces share the provider's rows, such as teams, repositories and labels.
+Such an ID from a path, a query or a body does not prove that the workspace may use the row.
+Resolve it with `WorkspaceMirror` before any other use. If the result is empty, answer 404.
+
+`MirrorRowLookupArchTest` refuses a lookup of a shared row that takes no workspace, if its method has no line for that lookup.
+It passes over the provider adapters.
+If no request supplies the key, add the lookup to `mirror-row-lookups.txt` with the origin of the key.
+[ADR 0084](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0084-every-statement-on-workspace-data-binds-its-workspace.md) rule 6 owns this rule.
+
+## Row security for new tables
+
+Declare the [scope of each table](./database-migration.mdx#table-scope) in `TableScope`.
+The first migration of each table with an owner must enable row security and add its owner policy.
+Apply the policy to `hephaestus_app`. Check reads with `USING` and writes with `WITH CHECK`.
+Set `security_invoker` on each view over these rows.
+
+For a workspace, use `workspace_id = public.current_owner_workspace()`.
+For a team, make that policy restrictive and add a permissive policy for `team_id = public.current_owner_team()`.
+Two permissive policies would let either condition grant access.
+
+An authorized job binds the workspace from its stored work with `OwnerScope.ofWorkspaceJob`.
+Use `ofTeamJob` or `ofWorkPlaceJob` for a narrower audience.
+Each transaction binds one owner. The binding ends when the transaction commits or rolls back.
+The workspace policy above denies access when the transaction has no workspace.
+
+Use `workspace_id = coalesce(public.current_owner_workspace(), workspace_id)` for both reads and writes
+only when all three conditions hold.
+
+- A transaction that belongs to another owner writes the row.
+- The row contains no words and names no person.
+- The strict policy would require a function for each access.
+
+A bound workspace still limits access to its own rows.
+Without a bound workspace, each statement must select the workspace explicitly.
+A missing binding under the strict policy can hide an existing comment and cause a second post.
+`SHARED_WORKSPACE_TABLES` in `PersonTableRlsCompletenessTest` lists the tables that use this form.
+
+`PersonTableRlsCompletenessTest` checks each owner policy against the migrated schema.
+The changelog check refuses additions to `legacy-owner-policies.txt`.
+If a migration renames a table on that list, change its name there.
+Remove an older table from that list when you add its policy.
+
+Only an earlier release wrote `card_command`.
+
+A person-data request keeps its account binding across workspaces.
+`card_command_keys` selects cleanup keys for the feedback in the request.
+`card_command_export` checks the frozen keys and returns the command only to the account that owns the page.
+For another person's feedback it returns only the keys.
+When erasure deletes either the page or the copy, the foreign key deletes the command.
+
+The two global rows of `llm_budget` have no workspace. Other rows require the bound workspace.
+A workspace creation, a budget edit and a team workspace purge bind the workspace before they write.
+The foreign key removes the budgets of a personal space when its account goes.
+
+The function `llm_workspace_budgets` reads the budgets of one workspace or locks its paying row.
+This lets a call keep its person or team binding. The function refuses a different bound workspace.
+The usage triggers update the totals from the changed calls, also during recovery across workspaces.
+
+For `feedback_copy_location`, each writer and reader crosses the workspace policy through an owner function.
+`keep_feedback_copy_locations` locks the feedback and takes the people from it, never from its caller.
+`person_feedback_copy_locations` compares the bound account and the provider identities of the request.
+The erasure deletes only rows that this function returns.
+For retention, `workspaces_with_expired_copy_locations` returns only the workspace IDs with locations past the cutoff.
+The job deletes expired locations in each workspace separately.
+
+`person_row_sweep` deletes the locations of a purged workspace.
+It also moves the locations of an unclaimed account to the account that claims it.
+
+For `review_feedback`, a record is written in the transaction of the fact that it records.
+That transaction can hold the account binding of a person's request.
+Thus each writer uses the owner function `record_review_feedback`.
+It gets the workspace from its caller, and the foreign key refuses a review of another workspace.
+While an account is bound, the function refuses the record of another account.
+
+`person_review_feedback` and `erase_person_review_feedback` compare the bound account.
+Retention uses `workspaces_with_expired_review_feedback` in the same way as for the locations.
+`person_row_sweep` joins the records of an unclaimed account with those of the account that claims it.
+
+For `mentoring_plan`, `mentoring_plan_version` and `mentoring_plan_person`, each route binds the workspace of its path.
+`person_mentoring_plans` and `erase_person_mentoring_plans` take no parameter.
+They reach only the rows that name the bound account, in every workspace.
+When a membership ends, the trigger function `end_mentoring_plan_names` deletes the person from the audience and the contact of each plan of that workspace.
+The code that ends a membership binds no workspace, so the function runs with the rights of its owner.
+
+`person_row_sweep` deletes the plans of a purged workspace.
+It also moves the names of an unclaimed account to the account that claims it.
+
+`mentoring_plan_person_milestone` has the workspace and is a person-owned table, so each statement on it needs the bound account.
+A plan that a person sees can depend on `mentoring_plan_person`, which names other people too.
+Thus the routes of a person read the published plans through the owner function `own_mentoring_plans`.
+It compares the bound account, and returns only the plans of one workspace that this account sees now.
+
+The rows of a person go with their plan, so a purge needs no statement for them.
+Only an unclaimed account is joined with another one. Nobody signs in to it, so it has no such row.
+
+For `practice_settings`, an admin's read or change binds the workspace of its path.
+Other readers need the default feedback mode while an account, a team or nothing is bound.
+Thus `WorkspaceReviewDefaultsProvider` reads it through the owner function `workspace_feedback_defaults`, and nothing else calls that function.
+
+It returns only the stored mode and the switch for the copy on the work of the workspace that its caller names. It takes no lock.
+A mode that nobody chose stays null. A deleted workspace has no answer.
+A workspace without its row is an error, because "nobody chose" can allow more than the stored mode.
+While another workspace is bound, the function refuses the call.
+
+`feedback_settings` works in the same way, for the pause of sending.
+The check before a send, the creation of a review and the health of reviews read it through the owner function `workspace_feedback_sending`.
+
+It returns only the state of sending and the count of pauses of the workspace that its caller names. It takes no lock.
+A deleted workspace has no answer.
+A workspace without its row is an error, because "not paused" would send feedback.
+While another workspace is bound, the function refuses the call.
+
+The table `review_settings` holds the two review scope modes and the version for each workspace.
+An admin changes the settings under the workspace lock, then the lock on its settings row.
+The version also covers changes to the selections and the generated paths.
+
+A review, a member list or a feedback check can need the modes under another owner.
+The owner function `workspace_review_scope` returns the two modes for one workspace.
+It refuses a different bound workspace. A deleted workspace has no answer.
+A missing row for an existing workspace is an error. A default could include someone the admin left out.
+
+The save of a [workflow package](./practice-catalog.mdx#workflow-packages) binds its workspace.
+A reader of `workflow_version` can be bound to a person or a team, or to nothing.
+Thus `WorkflowVersionRepository` reads the table through the owner function `practice_workflows`.
+It takes the workspace and the IDs, and returns only the packages of that workspace.
+
+The purge of a personal space runs while its account is bound.
+Thus `PracticePurgeRepository` deletes the packages through the owner function `delete_practice_workflows`.
+While another workspace is bound, both functions refuse the call.
+
+The publication of a practice version also binds its workspace.
+The export and the erasure of a person are bound to an account and span workspaces.
+Thus they read and clear `practice_version_publication` through `person_practice_publications` and `erase_person_practice_publications`, which compare the bound account.
+
+For `review_step`, the routes of the runner and the reads of a review bind the workspace of the job.
+Four owner functions serve the transactions that span workspaces or keep another binding.
+
+- `review_steps_of_jobs` returns only the job and the workspace. The personal data catalog finds these jobs by the receipts of their copies.
+- `erase_review_steps` deletes the steps of the jobs of one workspace.
+- `clear_review_steps` deletes the contents of the steps of the jobs of one workspace. The caller selects the jobs, and can name one copy of the work whose contents stay.
+- `expire_review_steps` is the retention pass. It reaches the contents of each job that ended or has final results. In an open job, it waits for the retention time of the step and the expiry of its copy.
+
+The two functions that take a workspace change nothing while another workspace is bound.
+A purge needs no function, because the foreign key deletes the steps with their job.
+
+## Person-owned tables
+
+Mark a person-owned entity with `@PersonOwned`.
+Its migration must add an indexed account column and an owner policy that calls `public.current_owner_account()`.
+The completeness test also checks the index of each marked entity.
+
+Bind the signed-in account with `OwnerScope.fromPrincipal` in the transaction that accesses the rows.
+A worker binds the account from its stored job.
+A transaction binds one account. `OwnerScope` refuses a second account in the same transaction.
+Thus, a read for several people uses one transaction for each person, or reads no person-owned rows.
+Keep the workspace column and workspace checks on rules and endpoints that use workspace data.
+
+## Authorization
+
+Instance admins can access active workspaces as ADMIN without a membership or an SCM identity.
+Elevation does not grant OWNER. An explicit OWNER membership still permits owner-only operations.
+Elevation does not make them a member either.
+
+Declare member-only features, such as Hephaestus, with `@PreAuthorize("@workspaceSecure.isMemberWithoutElevation()")`.
+
+Declare staff reads of review records about a person's work with `@RequireWorkspaceAdminMembership`.
+It admits only an ADMIN or OWNER membership.
+Elevation keeps configuration, membership repair and the review queue.
+An instance admin whose own membership is MEMBER does not pass it either.
+
+`WorkspaceContextFilter` reads the route's `@PreAuthorize` before it elevates, as Spring Security reads it: the method's own, else the class's.
+On a member-only route, an instance admin who is not a member gets the 404 of an unknown workspace.
+Some requests match no route because of their method or media type.
+Such a request gets the same answer when every route of its path is member-only.
+The filter asks for no passkey and writes no elevation audit row.
+A staff read with `@RequireWorkspaceAdminMembership` answers that admin with 403, as it answers a plain member, because elevation opens the workspace's administration.
+
+`@PreAuthorize("@workspaceSecure.isMember()")` admits any effective role, including elevation, but never anonymous access.
+The Activity endpoints use this check.
+They read only the monitored repositories that the server can confirm the signed-in reader may read on the provider.
+`RepositoryReadAccess` answers this question, and it is the only home of this rule.
+
+The dedicated public activity controller does not use this context. It resolves publication eligibility and public scope separately.
+No publication setting opens member endpoints to non-members.
+
+`WorkspaceContextFilter` answers a signed-in non-member with the 404 of an unknown workspace, so a request cannot tell which workspaces exist ([ADR 0200](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0200-a-workspace-is-a-path-on-the-instance-host-and-has-no-host-of-its-own.md)).
+A member without the required role gets 403.
+
+The privilege and audit policy lives in [Instance administration](./instance-admin.mdx#who-is-an-instance-admin).
+
+## Workspace kinds
+
+A workspace is a team workspace (`TEAM`) or a personal space (`PERSONAL`).
+A personal space is a person's own place for goals and reflection. It belongs to no team.
+
+The database holds these rules:
+
+- The kind and the owner (`personal_account_id`) never change.
+- The slug of a personal space is `me--` and 16 base32 characters. A team slug cannot contain `--`.
+- Only the owner can be a member of a personal space, and only with the `MEMBER` role.
+- A personal space never publishes activity.
+
+`WorkspaceContextFilter` admits only the owner to a personal space, as themselves.
+It checks this before instance-admin elevation.
+Another signed-in account or an instance admin gets the 404 of an unknown workspace.
+That refusal writes no elevation audit row.
+
+Only the filter looks up a workspace of any kind by slug, with `findAnyKindByWorkspaceSlug`.
+Every other lookup by slug or provider login finds team workspaces only.
+The instance console, the instance budget routes, public activity, MCP and provider routing never reach a personal space.
+Bootstrap and startup activation read team workspaces only.
+
+An instance admin's person-data preview and erasure of an account select its team memberships only.
+They name the personal space only by its slug and creation time (`PersonalSpacePersonDataStore`).
+`WorkspaceKindArchitectureTest` fails when another class calls the any-kind lookup.
+
+The erasure of an account ends its personal space (`WorkspaceLifecycleService.erasePersonalSpace`).
+First, it suspends the space, so no request enters it and no queued run starts (ADR 0126).
+Next, the conversation copy store deletes the space's sandboxes, as it does for the person's team workspaces.
+A failed sandbox deletion stops the erasure, and a resumed erasure deletes the sandbox again.
+Then the cleanup owners of a workspace purge (`WorkspacePurgeContributor`) remove what lives in the space, and the space goes.
+The slug reservation keeps only a keyed token of the slug (`WorkspaceNamespaceReservation`), as for an erased personal namespace.
+
+Every `@WorkspaceScopedController` declares `@TeamOnly` or `@PersonalAllowed`.
+`WorkspaceKindArchitectureTest` fails on a controller that declares neither, or both.
+A personal space answers a `@TeamOnly` route with the 404 of an unknown workspace.
+Add `@PersonalAllowed` only to a controller for what a person does alone.
+A controller that administers members, providers or team settings stays `@TeamOnly`.
+
+Check roles through the context:
+
+```java
+if (ctx.hasRole(WorkspaceRole.OWNER)) {
+    // owner-only logic
+}
+
+if (!ctx.hasMembership()) {
+    // no effective workspace role
+}
+```
+
+Or use method-level annotations that fail fast with 403:
+
+```java
+@DeleteMapping("/{id}")
+@RequireWorkspaceOwner
+public void delete(WorkspaceContext ctx, @PathVariable Long id) { ... }
+
+@PatchMapping("/settings")
+@RequireAtLeastWorkspaceAdmin  // Also allows super admins
+public void updateSettings(WorkspaceContext ctx, @RequestBody SettingsDTO dto) { ... }
+```
+
+## Who may join, leave or change a role
+
+`MembershipRequest` owns the rule, and `membership-cases.tsv` lists its cases.
+It takes what the workspace holds of the person, and one wish.
+It answers with the change, with no change, or with a refusal and its reason.
+It also says who the last owner is.
+
+The caller loads the facts under its locks, asks, and stores the answer.
+The role of the acting person is one of these facts. `MembershipDecisions` reads it from the database under the workspace lock, not from `WorkspaceContext`.
+A service or a query does not compare a role, a role source or an end itself to decide a wish.
+A write that another transaction can overtake also names the row state that it expects in SQL.
+
+## May work go on
+
+`Members` answers if work for a person may go on in a workspace.
+The caller names the work: the workspace, the people, the use and the time of the request.
+It does not compare a membership, an account status, an AI choice or a workspace status itself.
+`ServingRequest` owns the rule, and `serving-cases.tsv` lists its cases.
+
+| Question | Use it for |
+| --- | --- |
+| `mayServe` | A read or a check that repeats. It takes no lock. |
+| `mayServeHeld` | A commit that the answer must still fit. It locks the rows until the transaction ends, and it never waits for a lock. |
+
+The answer is one of these:
+
+- `Go`: the work may go on, on the named kinds of model.
+- `Wait`: the work may not go on now. The workspace is paused or closing, or another transaction changes a row.
+- `End`: the work may never go on. A new request can get another answer.
+
+`PrivateEnd` is an end because of an AI choice. Show its reason only to the people that it names, and do not log it.
+
+The send of feedback, the claim of a server run and the recheck of a run use this rule.
+
+## Where membership rows come from
+
+Workspace administration or a complete provider access grant creates account membership.
+Activity and profile paths read membership without granting access.
+Provider adapters retain exact instance, native identity and team keys.
+A complete roster can provision an UNCLAIMED human account before sign-in.
+Unaccepted invitations and bots do not become human principals.
+
+The GitLab adapter retains effective direct, inherited and shared grants.
+Team graphs and repository collaborators use their own supported access scope.
+A failed or incomplete listing cannot remove a previous complete grant.
+A source mirror upsert does not itself grant a workspace role.
+
+Membership joins workspace and account, with role, hidden preference and review selection.
+Logical removal sets leftAt rather than deleting the row.
+A trigger then also sets `last_left_at`, which stays when the person joins again.
+Work that the person asked for before that time does not go on.
+A former member loses authorization while historical identity remains recorded.
+
+An admin can hide a contributor who never was a member.
+The choice needs a row, so this row has `never_joined` set.
+It grants nothing, and the member list and a role change do not see it.
+If the person joins, a trigger clears `never_joined`.
+
+A query that shows or counts former members must exclude this row with `NOT never_joined`.
+A query that reads the hidden preference must keep it. The export of a person's data, erasure and the merge of two accounts must also keep it.
+
+A role change applies only to a current or former member.
+If that membership ended, the change reactivates it after the normal admin and last-owner checks.
+The hidden preference remains on that membership.
+
+## Account identity resolution
+
+The authenticated account is the workspace principal.
+A linked provider login identifies source work but does not grant membership.
+Provider usernames and display names cannot select another principal.
+An account can hold membership without an SCM mirror.
+The founder receives explicit membership, not first-identity elevation.
+
+Sign-in claims the exact roster-created account.
+Only an unclaimed account can be absorbed by a verified identity-link flow.
+Overlapping memberships preserve existing authority and scope selections for that same person.
+Disabled identities cannot regain authority through roster sync.
+
+Results and feedback identify the native account, not a chosen representative SCM user.
+AI choice and external-feedback settings belong to that account across workspaces.
+SCM actor mirrors retain their provider attribution and activity facts.
+No first-linked provider preference chooses the developer's results.
+
+Slack and Outline require their exact provider/team identity plus membership in the target workspace.
+Active account and identity authority remain separate checks for outgoing conversation access.
+An elevated instance admin without membership does not inherit a developer identity from a display login.
+
+The [account decision](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0187-a-person-signs-in-to-one-account-across-workspaces.md) owns the identity model.
+The [data map](/admin/dsms/personal-data-map) owns erasure and restrictions.
+
+## Async Work
+
+`WorkspaceContextExecutor.wrap` captures the workspace context and MDC for a background task. It does
+not propagate Spring authentication or `CurrentScmIdentityHolder`. Tasks that need the authenticated
+actor must carry that identity separately.
+
+A conversation turn needs no request identity.
+Its attempt token (`AttemptJwt`) names the turn.
+The server that claimed the turn knows its conversation and the account that owns the conversation.
+It builds the turn's context for that account.
+The server finds a conversation by account, never by an SCM identity
+([Conversation runtime](./unified-pi-runtime.mdx#owner-and-tenancy)).
+
+For work that needs only workspace context:
+
+```java
+CompletableFuture.runAsync(
+    WorkspaceContextExecutor.wrap(() -> heavyProcessing(ctx)),
+    executor
+);
+```
+
+## Open streams
+
+The workspace filter checks access when a stream opens.
+A stream that stays open must check the access again before it sends each event and each heartbeat.
+When the access is gone, end the stream and do not send the event.
+When the check fails, do the same: the client opens a new stream, and the filter decides.
+
+- For an admin stream of a team workspace, use `StandingWorkspaceAccess`. It applies the rules of `WorkspaceAdmission` that the filter applies.
+  It does not apply the filter's rule that only the owner enters a personal space.
+  It reads the account, the workspace and the membership, not the session token.
+  It asks for no passkey and writes no elevation audit row.
+- For a stream of a person's own conversation, use the authority stamp, as `ConversationLiveHub` does.
+
+## Values kept in memory
+
+A cache or a shared map outlives the request that filled it, and no tenancy check reads it.
+Put the workspace in its key: a record with a `workspaceId`.
+A UUID key is also right, because it is the ID of one thing.
+`SharedStoreKeyArchTest` checks Caffeine caches, Spring `@Cacheable` methods, and the map fields of a class that creates a `ConcurrentHashMap`.
+It fails on such a store with another key type, until its list gives the reason. It does not see a set, or a map in a class that creates no `ConcurrentHashMap` and no Caffeine cache.
+
+The test reads the type of the key only. Review the value that the caller passes.
+
+## Global Routes
+
+Routes that do not belong to a specific workspace stay in a plain `@RestController`.
+Examples are the `/workspaces` listing and workspace creation.
+
+Connections starts a workspace with a token for a person or at server startup.
+[Connections](./connections.mdx#how-a-workspace-starts) gives the order of the checks and the writes.
+
+The controllers have no workspace in their paths:
+
+```java
+@RestController
+@RequestMapping("/workspaces")
+public class WorkspaceRegistryController {
+
+    @GetMapping
+    public ResponseEntity<List<WorkspaceListItemDTO>> listWorkspaces() { ... }
+}
+
+@RestController
+@RequestMapping("/workspaces")
+public class WorkspaceCreationController {
+
+    @PostMapping
+    public ResponseEntity<WorkspaceDTO> createWorkspace(@Valid @RequestBody CreateWorkspaceRequestDTO request) { ... }
+}
+```
+
+A controller outside a workspace declares where its tenancy comes from.
+The controller rule in `MultiTenancyArchitectureTest` decides by exact type and by class:
+
+- A controller that reads no workspace data carries a type-level `@WorkspaceAgnostic` with its reason.
+  The marker opens no runtime bypass.
+- A controller that touches workspace data takes its workspace from a verified credential.
+  Or it takes the workspace from the caller's own account or membership.
+  It is listed by class in `OUTSIDE_ANY_WORKSPACE`, with that source named.
+  Examples are the sandbox token, the Slack request signature and GitHub's own authorization.
+  A test proves that the credential bounds the workspace.
+
+### Reads across the caller's workspaces
+
+A read that answers for each workspace of the caller, such as `GET /user/work`, uses this pattern:
+
+1. Get the workspaces from the account's own membership rows, through `MemberWorkspaces`.
+   `WorkspaceAdmission` decides which rows admit the account. The workspace filter asks the same class.
+2. For each workspace, set `WorkspaceContextHolder`. Then call a bean method that has
+   `@PreAuthorize("@workspaceSecure.isMember()")`. Clear the context in `finally`.
+3. Do not depend on `CurrentScmIdentityHolder` or on instance-admin elevation.
+   Only the workspace filter sets them.
+   A service that reads one of them gives a different answer here than on a workspace route.
+4. When one workspace fails, name it as unavailable. A failure is never an empty answer.
+
+## Testing
+
+Integration tests must create a workspace and grant membership before hitting scoped endpoints:
+
+```java
+@Test
+@WithConversationUser
+void canListTeams() {
+    User user = persistUser("conversation");
+    Workspace ws = createWorkspace("test-ws", "Test", "org", AccountType.ORG, user);
+    addMembership(ws, user, WorkspaceRole.ADMIN);
+
+    webTestClient.get()
+        .uri("/workspaces/{slug}/teams", ws.getWorkspaceSlug())
+        .headers(TestAuthUtils.withCurrentUser())
+        .exchange()
+        .expectStatus().isOk();
+}
+```
+
+See `AbstractWorkspaceIntegrationTest` for helper methods.

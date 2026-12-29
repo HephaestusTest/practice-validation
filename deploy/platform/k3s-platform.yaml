@@ -1,0 +1,165 @@
+# The platform of a one-host install on k3s: docs/admin/k3s.mdx.
+#
+# k3s-install.sh puts this file in /var/lib/rancher/k3s/server/manifests/. k3s applies each file
+# there, and applies it again every 15 seconds until the apply succeeds. A changed file is applied
+# again. The Gateway API resource definitions come from k3s itself: its bundled gateway-api-crd
+# chart owns them, so no other owner installs them. k3s-config.yaml turns off the Traefik that k3s
+# bundles, so that this file pins Traefik as it pins cert-manager.
+#
+# Every version of the platform is set in this file and in k3s-agent-sandbox.yaml, and nowhere else:
+#   - The pin line below: the k3s release and the SHA-256 of its install script. k3s-install.sh
+#     reads it. That k3s release also sets the Gateway API definitions.
+#   - cert-manager and Traefik: the chart versions and the image digests in their HelmCharts below.
+#   - The agent-sandbox controller: the pin line and the image digest of k3s-agent-sandbox.yaml,
+#     which upstream ships as a manifest and not as a chart.
+#
+# pin: k3s v1.37.4+k3s1 ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b
+---
+# cert-manager issues the Gateway certificate and the PostgreSQL certificates, and renews them.
+# Its Gateway API support lets an ACME issuer answer HTTP-01 challenges through the Gateway. Until
+# k3s has installed the Gateway API definitions, its controller stops at its start and restarts.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: cert-manager
+  namespace: kube-system
+spec:
+  repo: https://charts.jetstack.io
+  chart: cert-manager
+  version: v1.22.0
+  targetNamespace: cert-manager
+  createNamespace: true
+  valuesContent: |-
+    # A critical Pod, like Traefik: the release's roles preempt every lower priority, and a
+    # preempted cert-manager stops renewing the Gateway certificate.
+    global:
+      priorityClassName: system-cluster-critical
+    crds:
+      enabled: true
+      keep: true
+    config:
+      apiVersion: controller.config.cert-manager.io/v1alpha1
+      kind: ControllerConfiguration
+      gatewayAPI:
+        enabled: true
+    # The chart uses these image indexes for every architecture.
+    image:
+      repository: quay.io/jetstack/cert-manager-controller
+      tag: v1.22.0
+      digest: sha256:cf1702d844d598bb53e8a4dd4effe4f841b3794859283f82fb8f450dd0e46802
+    webhook:
+      image:
+        repository: quay.io/jetstack/cert-manager-webhook
+        tag: v1.22.0
+        digest: sha256:22153db422d5069ee492b77d62891e4b8b9ab9dd11f18eaee0ff24d4af89ee5b
+    cainjector:
+      image:
+        repository: quay.io/jetstack/cert-manager-cainjector
+        tag: v1.22.0
+        digest: sha256:bdadc8b553f396f148ad62586b573f8faf47a1e4fc4891114374e1ac387aa7ca
+    acmesolver:
+      image:
+        repository: quay.io/jetstack/cert-manager-acmesolver
+        tag: v1.22.0
+        digest: sha256:e2ee200a9dbff9adc03965c64177513412deae42f7a5b838f75567b58c5b9cbb
+    startupapicheck:
+      image:
+        repository: quay.io/jetstack/cert-manager-startupapicheck
+        tag: v1.22.0
+        digest: sha256:311055fc234654f6a1fa2d2ab3056e4e50c78bd5bad8874122da53ff19cb151b
+---
+# Traefik as the Gateway controller, on the host's ports 80 and 443. Its chart creates the
+# GatewayClass `traefik` and the Gateway `traefik/traefik-gateway`: plain HTTP on the `web` listener
+# and HTTPS on `websecure`, with the certificate in the Secret `traefik/hephaestus-tls`.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  repo: https://traefik.github.io/charts
+  chart: traefik
+  version: 43.3.1
+  targetNamespace: traefik
+  createNamespace: true
+  # Until k3s has installed the Gateway API definitions, the install fails, and the Helm controller's
+  # Job runs it again.
+  valuesContent: |-
+    # The chart uses this image index for every architecture.
+    image:
+      registry: docker.io
+      repository: traefik
+      tag: v3.8.3
+      digest: sha256:06107e29a84b949f5c194b49407c5d09370ebc7e43d4fb1ae2b4652231cf7fb7
+    deployment:
+      replicas: 1
+    # Two Pods cannot hold the same host port: the old Pod stops before the new one starts.
+    updateStrategy:
+      type: RollingUpdate
+      rollingUpdate:
+        maxUnavailable: 1
+        maxSurge: 0
+    # A critical Pod: at a shutdown, the kubelet stops it in the last minute (k3s-kubelet.yaml).
+    priorityClassName: system-cluster-critical
+    # Only the Gateway API provider: no route uses an Ingress or a Traefik resource, and each other
+    # provider adds cluster-wide RBAC. The chart enables the Traefik resource provider by default.
+    providers:
+      kubernetesGateway:
+        enabled: true
+      kubernetesIngress:
+        enabled: false
+      kubernetesCRD:
+        enabled: false
+    gatewayClass:
+      enabled: true
+      name: traefik
+    ingressClass:
+      enabled: false
+    gateway:
+      listeners:
+        # Only the redirect below and cert-manager's HTTP-01 challenge routes, both in this namespace.
+        web:
+          port: 8000
+          protocol: HTTP
+          namespacePolicy:
+            from: Same
+        websecure:
+          port: 8443
+          protocol: HTTPS
+          namespacePolicy:
+            from: All
+          certificateRefs:
+            - name: hephaestus-tls
+    ports:
+      web:
+        port: 8000
+        hostPort: 80
+        exposedPort: 80
+      websecure:
+        port: 8443
+        hostPort: 443
+        exposedPort: 443
+    service:
+      spec:
+        type: ClusterIP
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: "1", memory: 512Mi }
+    extraObjects:
+      # Every plain HTTP request moves to HTTPS. A challenge route matches its exact path, so it
+      # takes precedence over this prefix match.
+      - apiVersion: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        metadata:
+          name: https-redirect
+          namespace: traefik
+        spec:
+          parentRefs:
+            - name: traefik-gateway
+              sectionName: web
+          rules:
+            - filters:
+                - type: RequestRedirect
+                  requestRedirect:
+                    scheme: https
+                    statusCode: 301

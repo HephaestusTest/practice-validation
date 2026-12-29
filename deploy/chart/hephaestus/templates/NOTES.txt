@@ -1,0 +1,35 @@
+Hephaestus {{ .Values.release.version }} ({{ .Values.release.commit }}) is installed as "{{ .Release.Name }}" in "{{ .Release.Namespace }}".
+
+The migration Job of this revision applies the database migrations, and the server waits for them.
+Follow it with:
+
+  kubectl --namespace {{ .Release.Namespace }} logs --follow job/{{ include "hephaestus.name" (dict "root" . "component" "migration") }}-{{ .Release.Revision }}
+
+Then open https://{{ .Values.host }}.
+
+{{ if .Values.sandbox.enabled -}}
+Run the sandbox isolation gate against each sandbox template before you connect a repository:
+
+  https://docs.hephaestus.build/admin/sandboxes#sandbox-isolation-gate
+{{ else -}}
+The sandboxes are off (sandbox.enabled=false), so practice reviews and conversation turns do not run.
+{{ end -}}
+{{ if eq (include "hephaestus.backupReadOnly" .) "true" }}
+This release is the clone of a restore drill (postgresql.backup.readOnly=true).
+Keep the repository read-only throughout the drill. The chart takes no backups of the clone.
+{{ if eq (include "hephaestus.backupCoverage" .) "NONE" -}}
+Expect HephaestusBackupNotConfigured after one hour if monitoring is on.
+{{ end }}
+
+  https://docs.hephaestus.build/admin/backup-restore#isolated-restore-drill
+
+{{ else if eq (include "hephaestus.backupCoverage" .) "NONE" }}
+WARNING: the bundled PostgreSQL has no backup. postgresql.backup.enabled is false, so the chart does
+not archive the WAL and takes no backup. If the PostgreSQL volume is lost, all data of every
+workspace is lost, and the alert HephaestusBackupNotConfigured fires. Enable the chart's pgBackRest
+backup. If you back up the database another way, set postgresql.backup.externallyManaged=true:
+
+  https://docs.hephaestus.build/admin/backup-restore#back-up-the-database
+
+{{ end -}}
+https://docs.hephaestus.build/admin/kubernetes describes the installation and its troubleshooting.

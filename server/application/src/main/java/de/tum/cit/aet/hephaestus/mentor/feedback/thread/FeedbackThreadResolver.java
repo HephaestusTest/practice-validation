@@ -1,0 +1,121 @@
+package de.tum.cit.aet.hephaestus.mentor.feedback.thread;
+
+import de.tum.cit.aet.hephaestus.delivery.contract.Messages;
+import de.tum.cit.aet.hephaestus.mentor.feedback.FeedbackBasisRepository;
+import de.tum.cit.aet.hephaestus.mentor.feedback.FeedbackRepository;
+import de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnServerRole;
+import de.tum.cit.aet.hephaestus.reviews.result.ProblemLineageRecorded;
+import de.tum.cit.aet.hephaestus.reviews.result.ThreadEvidence;
+import de.tum.cit.aet.hephaestus.reviews.spi.ResultMarkChanged;
+import de.tum.cit.aet.hephaestus.reviews.spi.ResultMarkKind;
+import de.tum.cit.aet.hephaestus.work.api.ItemIndexService;
+import java.time.Clock;
+import java.util.List;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.jspecify.annotations.Nullable;
+import org.springframework.modulith.events.ApplicationModuleListener;
+import org.springframework.stereotype.Component;
+
+/**
+ * Decides which of the developer's threads on an item Hephaestus resolves or reopens, after the seal recorded problem
+ * lineage or a person marked a result. A thread resolves only when every problem its note cites is No longer present,
+ * and reopens when one of them is present again. A person who marks the proof incorrect takes back its claim, so a
+ * resolved thread whose problems that result proved gone reopens too. A thread that a person took over is never
+ * touched. The decision runs after the commit through the event publication registry: it never undoes the result it
+ * follows, and a failed decision is delivered again.
+ */
+@Component
+@ConditionalOnServerRole
+@RequiredArgsConstructor
+class FeedbackThreadResolver {
+    private final FeedbackThreadResolutionRepository resolutions;
+    private final FeedbackBasisRepository basis;
+    private final FeedbackRepository feedback;
+    private final ThreadEvidence results;
+    private final FeedbackThreadEvidence evidence;
+    private final ItemIndexService itemLocks;
+    private final Messages.Threads messages;
+    private final Clock clock;
+
+    @ApplicationModuleListener
+    public void recorded(ProblemLineageRecorded event) {
+        decide(event.workspaceId(), event.resultId(), null);
+    }
+
+    @ApplicationModuleListener
+    public void marked(ResultMarkChanged mark) {
+        if (mark.kind() == ResultMarkKind.INCORRECT) decide(mark.workspaceId(), mark.resultId(), mark);
+    }
+
+    /**
+     * A mark on the proof can reopen a resolved thread. A mark on the note itself retracts the note instead.
+     */
+    private void decide(long workspaceId, UUID resultId, @Nullable ResultMarkChanged mark) {
+        var owner = results.owner(workspaceId, resultId).orElse(null);
+        if (owner == null || owner.developerId() == null) return;
+        long developerId = owner.developerId();
+        long itemId = owner.itemId();
+        // The item lock is the seal's: standing is read and acted on while no newer lineage of the item can commit, and
+        // while no other decision for the item runs, also for a thread that has no row yet.
+        itemLocks.lock(workspaceId, itemId);
+        // A publication can wait behind a later mark or removal, also while it waits for the item.
+        if (mark != null && basis.hasIncorrectResults(workspaceId, List.of(resultId)) == mark.removed()) return;
+        var threads = resolutions.findOwnedThreads(workspaceId, itemId, developerId);
+        if (threads.isEmpty()) return;
+        // A decision can enqueue several actions. Hold all existing rows before touching the first lane.
+        var held = feedback.lockIds(
+                workspaceId,
+                threads.stream().map(t -> t.getFeedbackId()).distinct().toArray(UUID[]::new));
+        messages.holdAll(workspaceId, resolutions.holdItemThreads(workspaceId, itemId));
+        for (var thread : threads) {
+            if (!held.contains(thread.getFeedbackId())) continue;
+            if (resolutions.humanControlled(workspaceId, itemId, thread.getThreadRef())) continue;
+            var cited = evidence.cited(workspaceId, thread.getReviewId(), thread.getFeedbackId(), thread.getPosition());
+            var verdict = evidence.standing(workspaceId, cited).verdict();
+            if (verdict == FeedbackThreadEvidence.Verdict.GONE) ask(workspaceId, itemId, developerId, thread, true);
+            else if (verdict == FeedbackThreadEvidence.Verdict.PRESENT
+                    || (mark != null
+                            && !mark.removed()
+                            && evidence.proved(workspaceId, resultId, thread.getFeedbackId(), cited)))
+                ask(workspaceId, itemId, developerId, thread, false);
+            else withdrawUnstarted(workspaceId, itemId, thread);
+        }
+    }
+
+    private void ask(
+            long workspaceId,
+            long itemId,
+            long developerId,
+            FeedbackThreadResolutionRepository.OwnedThread thread,
+            boolean resolve) {
+        var now = clock.instant();
+        var row = resolutions
+                .lockThread(workspaceId, itemId, thread.getThreadRef())
+                .orElse(null);
+        if (row == null) {
+            if (!resolve) return;
+            resolutions.insertFirstResolve(
+                    UUID.randomUUID(), workspaceId, itemId, thread.getThreadRef(), thread.getCopyId(), now);
+            row = resolutions
+                    .lockThread(workspaceId, itemId, thread.getThreadRef())
+                    .orElseThrow();
+        }
+        var stop = row.getStopReason();
+        if (stop != null && stop.isFinal()) return;
+        switch (messages.want(workspaceId, row.getId(), developerId, resolve, stop != null)) {
+            case NEW, WAITING -> row.follow(thread.getCopyId(), now);
+            case WITHDRAWN -> row.record(FeedbackThreadStopReason.WITHDRAWN, now);
+            case UNCHANGED -> {}
+        }
+    }
+
+    private void withdrawUnstarted(
+            long workspaceId, long itemId, FeedbackThreadResolutionRepository.OwnedThread thread) {
+        var row = resolutions
+                .lockThread(workspaceId, itemId, thread.getThreadRef())
+                .orElse(null);
+        if (row != null && row.getStopReason() == null && messages.withdrawUnstarted(workspaceId, row.getId()))
+            row.record(null, clock.instant());
+    }
+}

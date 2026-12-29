@@ -1,0 +1,291 @@
+---
+title: Onboarding guidelines
+description: How Hephaestus guides a new person at the moment of need, what each screen without data must say, and the patterns that it uses and rejects.
+page_type: explanation
+---
+
+Hephaestus teaches through its own pages.
+Each page explains itself, shows guidance in the place where it applies, and derives that guidance from the person's real state.
+An example of feedback, on a page of its own, shows what a new member cannot see before their first review.
+Get started lists the steps between a new member and their first practice review.
+
+This page gives the rules for every change that adds guidance, an empty state, or a first-run step.
+The general design principles and the motion rules are in [`webapp/DESIGN.md`](https://github.com/hephaestus-build/Hephaestus/blob/main/webapp/DESIGN.md).
+This page applies them to onboarding and does not repeat them.
+
+## The constraint
+
+Three facts shape onboarding in Hephaestus.
+
+1. **People come to do a task.** They skip and forget instructions that come before the task.
+   In a study of three games, tutorial value depended on game complexity ([Andersen et al.](https://grail.cs.washington.edu/wp-content/uploads/2015/08/andersen2012tio.pdf)).
+   Its experiments gave no support for restricting what the player can do.
+   That study is about games. It is a direction for Hephaestus, not proof.
+   Thus, an explanation waits until the person wants it, and it never takes control of the page.
+   Apple says that people should understand an app "simply by experiencing it" ([HIG Onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding)).
+2. **The value arrives later.** A review starts from configured events on the work, or from a request.
+   A feedback card needs the same problem on at least two different pieces of work.
+   On a first sign-in, a member often has no review yet, so pages about reviews have nothing to show.
+3. **Feedback is about the reader's own work.** A wrong claim about their work costs trust, and a fast fix does not restore it.
+   This is the first [non-negotiable](https://github.com/hephaestus-build/Hephaestus/blob/main/AGENTS.md#what-we-will-not-compromise-on).
+
+## Rules
+
+1. **Land on the home page.** A first sign-in opens the person's home: the Practice profile, or Activity where practices are off.
+   Only a decision that gates the processing of their work comes first.
+   That decision is the terms.
+   The AI choice is not one.
+   A person needs it only for their own questions to Hephaestus.
+   Reviews in a team workspace do not wait for it, but In-house and No AI limit them.
+   Apple says to postpone nonessential setup.
+   Apple also says to give a clear reason for a permission that the app needs to function.
+2. **Do not interrupt on load.** Do not open a modal dialog when a page loads.
+   Show information and optional decisions in the page, near the thing that they are about.
+   Apple says: "Avoid showing an alert when your app starts" ([HIG Alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)).
+   GOV.UK has no modal component.
+3. **Teach in the place of use.** Put an explanation next to the thing that it explains, at the moment that it applies.
+   Apple prefers "context-specific tips instead of a single onboarding flow".
+4. **Derive guidance from state.** Choose the text from the person's real state, such as "no review yet" or "No AI".
+   Guidance that follows state changes by itself.
+   It needs no "seen" record, no dismissal, and no export or erasure entry.
+   Get started stores one fact, that the member hid it. [Get started](#get-started) says why.
+5. **Never invent a claim about someone's work.** Do not show sample feedback, a demo profile, or an invented review as the reader's own.
+   Show an example only when it is clearly an example and is not about the reader.
+   A practice's own guidance in its Guide tab is such an example.
+   Products that mix samples into real data must warn against it ([Stripe sandboxes](https://docs.stripe.com/test-mode?locale=en-US), [Power Platform sample data](https://learn.microsoft.com/en-us/power-platform/admin/add-remove-sample-data)).
+6. **Give one next step.** Each empty state gives the one action that fills it, with a direct link.
+   The sources are [NN/g](https://www.nngroup.com/articles/empty-state-interface-design/) and [HIG Writing](https://developer.apple.com/design/human-interface-guidelines/writing).
+   The [writing standard](./simplified-technical-english.mdx#empty-states) gives the wording rules.
+7. **State only measured times.** If the person's own action starts the result, name that action and give no time.
+   If the system works on the result, name the stage that the result waits for.
+   Give a time only when the server measures it for this case ([NN/g long waits](https://www.nngroup.com/articles/designing-for-waits-and-interruptions/)).
+8. **Do not let held-back feedback look like a clean result.** The server can withhold feedback from the developer.
+   Do not disclose such an item, and do not imply that nothing was found.
+   `FeedbackState.VISIBLE_TO_DEVELOPER` owns what a developer may learn about an item.
+   Its one exception is `FeedbackStopReason.SHOWN_TO_PERSON`.
+   The person's own command repairs such a withholding, so the card of a copy on the work shows it.
+9. **Keep crucial facts out of temporary places.** An empty state disappears when data arrives, and a toast disappears on a timer.
+   Also put a fact that the person must keep in a place that stays.
+   Such places are an (i) beside the part, User settings, and the user docs.
+   The sources are [HIG Writing](https://developer.apple.com/design/human-interface-guidelines/writing) and [HIG Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility).
+10. **Say who can see what.** Do not reassure with a general claim such as "only you can see this".
+    Name each audience: feedback on a pull request is visible to everyone who can see that pull request.
+    [Your data in Hephaestus](../user/privacy.mdx#who-can-see-what) lists who sees what.
+11. **Keep one voice.** Hephaestus is the product, and no narrator speaks for it.
+    "I" belongs only to answers in a conversation ([product vocabulary](./practice-feedback-language.mdx)).
+
+## Screens without data
+
+Each stage below has a defined screen.
+The screen states the cause, the one next step, and an honest expectation.
+A pull request that adds or changes one of these screens adds a story for it.
+
+| Stage                                         | The screen must say                                                                                                                   | The next step                                                                              | The expectation                                                                        |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| Instance, no workspace                        | That the person is in no workspace                                                                                                    | **Create workspace** if the creation policy allows it. Otherwise, name the instance admin. | The workspace appears when the installation finishes.                                  |
+| Workspace, no synced repository               | Which repository is not connected or not synced yet                                                                                   | Connect the repository, or wait for the first sync                                         | The sync progress that the server reports                                              |
+| Repositories, no practices or reviews off     | That members get no reviews yet, and why                                                                                              | Choose practices, or turn on practice reviews                                              | Reviews start from the events of the chosen practices.                                 |
+| Practices, no review yet                      | That no review has run in the workspace                                                                                               | **Review recent work**. An admin starts it. Hephaestus never starts it by itself.          | Results appear on each member's Practice profile. Feedback on merged work is withheld. |
+| Member, no work attributed                    | Which account the workspace uses                                                                                                      | Connect that account                                                                       | Work appears after the next sync.                                                      |
+| Member, no review yet, a review can run       | The events that start a review for the active practices, and where the result appears                                                 | Open a pull request, or read what the workspace reviews                                    | No time. The person's own action starts it.                                            |
+| Member, no review can run                     | The reason from the server, such as reviews off, reviews on request only, outside the review scope, No AI, or no model for the choice | The direct link that removes the cause, or the role that can remove it                     | Reviews start after the cause changes.                                                 |
+| Member, review queued or running              | Which work the review is on, and its stage                                                                                            | Nothing                                                                                    | The stage, such as "Waiting" or "Running". No time.                                    |
+| Member, first feedback                        | The card, which explains itself                                                                                                       | The card's next step                                                                       | The card counts what resolves it.                                                      |
+| Ask Hephaestus, no review yet                 | What it can answer now, such as questions about the practices and the person's recent work                                            | Select an example question about the practices. It fills the composer and does not send.   | Answers that use observations or feedback wait for the first review.                   |
+
+[Get started](#get-started)'s first-review step carries the words of the member rows above, so the two cannot disagree.
+
+The server owns each fact that a screen states.
+For example, the reason that no review can run comes from the review gate and the AI rule that admit a review.
+A screen does not compute a rule a second time.
+It does not state a time that the server did not measure.
+
+## Patterns that we use
+
+| Pattern                                      | Use it when                                                                | Home                                                                                                                |
+| -------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Empty state that teaches                     | A region is empty for a reason that the reader cannot see                  | `FeedbackEmpty`, `EmptyState`                                                                                       |
+| One-sentence page intro and detail on demand | A page needs more than one sentence of explanation                         | `PageHeader` with an `InfoTip`, or a closed `Collapsible` for a legend                                              |
+| Definition at the point of use               | A badge, a label, or a figure needs a definition                           | The description in its `StatusDefs` registry entry, or an `InfoTip`                                                 |
+| A setup step                                 | The product must not use a thing of the person's without an answer          | The terms page and the AI choice page                                                                               |
+| Notice in the page                           | The person must know or decide something, but not now                      | `Alert` as a region named by its title, first in the main content, one at a time                                    |
+| Setup list from real facts                   | An admin setting blocks value for members, or a member has steps before their first review | One row for each fact, with its status and a link to the page that changes it: `WorkspaceSetupSummary` for admins, [Get started](#get-started) for members |
+| Example questions                            | The person sees an empty conversation                                      | The conversation greeting. A question fills the composer.                                                           |
+| Example of feedback | A person has no feedback yet and wants to see how feedback leads to its evidence | The example page (`/w/<workspace>/example`), opened from [Get started](#get-started). Its guidance stands beside the real components |
+
+A legend starts closed when the page shows the meaning that the reader needs.
+After the reader opens or closes it, it stays in that state until the reader changes it ([NN/g accordions](https://www.nngroup.com/articles/accordions-complex-content/)).
+
+## Patterns that we reject
+
+| Pattern                                                                                  | Reason                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A tour or a spotlight that walks a person through other controls | Under a modal dialog, the page is inert, so the person cannot do the task that the tour points at ([W3C APG dialog](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)). It also needs a positioning engine, target selectors and z-index rules that break when the product changes. Guidance stands in the page or the open panel, beside the real control. A modal dialog is only for a decision that must block. |
+| A modal dialog for information or for an optional decision on load                       | Apple: "Avoid showing an alert when your app starts". GOV.UK has no modal component.                                                                                                                                                                                                                                                                                                                                       |
+| Sample feedback or a demo profile on the reader's own page                               | Rule 5                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A figure that interrupts, or a narrator                                                   | Microsoft turned off its Office assistant by default in 2001 ([Microsoft](http://web.archive.org/web/20250401114434/https://news.microsoft.com/2001/04/11/farewell-clippy-whats-happening-to-the-infamous-office-assistant-in-office-xp/)). An assistant must be easy to call and easy to dismiss ([Amershi et al., CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/)). |
+| A beacon, a hotspot, or motion that loops to get attention                               | It pulls attention from the task. This ban is stricter than [WCAG 2.2.2](https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide.html), which also allows a control to stop the motion.                                                                                                                                                                                                                                |
+| A "seen" flag in browser storage that decides whether guidance appears                   | The guidance comes back on each device. Use state, or the server. Get started keeps its one fact on the server.                                                                                                                                                                                                                         |
+| A tour library                                                                           | Some need an AGPL-3.0 or a paid license, such as [Shepherd.js](https://github.com/shipshapecode/shepherd) and [Intro.js](https://introjs.com/docs/getting-started/license). Hephaestus has no tour. |
+| A floating launcher, or a sheet over a drawer, on a narrow window | On a phone it covers content and focused controls ([Focus Not Obscured](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [Reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)). A narrow window gets one line in the page flow that links to the Get started page. |
+| A step that a press ticks, or progress drawn as a ring or a percentage                   | A tick that did not happen breaks rule 5's promise. Progress that lags behind what people expect lowers completion ([Conrad et al. 2010](https://pmc.ncbi.nlm.nih.gov/articles/PMC2910434)), and a first review can take days.                                                                                                                                                                                                                                          |
+| A target found by a selector, by text or by measuring the page | A change to the words or the markup moves it silently. Guidance belongs to the component that it explains. |
+| A "What's new" dialog or a welcome dialog                                                | The release notes own changes. A welcome dialog interrupts on load.                                                                                                                                                                                                                                                                                                                                                        |
+
+## Get started
+
+Get started is the [setup list from real facts](#patterns-that-we-use) for a member.
+It lists the steps between the member and their first practice review, then ways to learn.
+One model (`useGetStartedState`) feeds three places.
+They are a button in the sidebar on a wide window, a line on a narrow window, and a section of the AI choice page.
+
+- **Where it shows.** On the workspace pages, except the conversation, admin, settings, and legal pages.
+  Only for a member, because the list is about the person who reads it.
+  It shows while a setup step is open. When every step is done, it leaves.
+- **The app shell places it.** On a wide window, the button is in the sidebar's footer.
+  It is above the links to the AI choice and User settings.
+  The sidebar is a column of its own.
+  Thus, the button never covers a control of the page ([Focus Not Obscured](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html)).
+  A corner button that floats over the page did cover focused controls, even with `scroll-padding`. A browser test found it.
+  The button opens a standard UI SDK non-modal popover with the compact list.
+  UI SDK places and sizes the popover and moves focus into it ([UI SDK popups](https://ui-sdk.dev/docs/react/popups)).
+  Escape gives focus back to the button.
+  The [APG dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) returns focus to the control that opened the dialog.
+  Get started has no positioning code of its own.
+- **On a narrow window, it is in the page flow.** One line at the top of the page links to the Get started page. Nothing floats over the page or over a drawer ([Reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html): content at 320 CSS pixels needs no second scroll direction).
+  The link moves focus to the Get started section, as a jump to a fragment does.
+- **It never opens by itself.** It is an offer. Guidance stays close to the job, the person can dismiss it, and it protects the current task ([Primer feature onboarding](https://primer.style/product/ui-patterns/feature-onboarding/)).
+  Apple asks for onboarding that is optional and teaches in context ([HIG Onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding)).
+  Setup that is not essential waits.
+- **Each setup step is a server fact.** There are five kinds of rows.
+  The AI choice shows where Hephaestus can answer questions in the workspace.
+  Each required account that the workspace offers has a row.
+  The first practice review has a row where practices are on.
+  A required integration that does not work has a row for a workspace admin. The row leads to the integration's page.
+  The workspace's own setup has a row for an admin while it is open.
+  A step is done only when the server says that its fact is true.
+  A press never ticks a step ([Shopify](https://shopify.dev/docs/apps/design/user-experience/onboarding): steps "that are automatically marked as complete").
+  The first-review step uses the first-run state's own words, so the two cannot disagree.
+- **The first review is done only when a review ended.** The overview's latest review can be one that failed, was cancelled, or still runs.
+  A failed or cancelled review leaves the step open, and the row says that the review did not finish.
+  A partial review is done, and the row says that it covers the part of the work that it reached.
+  A status that the app does not know claims only that the review exists.
+- **A role sees the steps that it can take.** The role comes from the reader's own membership, never from an admin read.
+  A setup gap that an admin closes, no practice or no review model, is a step for an admin. Continue leads to the setup summary.
+  A member meets no step that only an admin can take. The Practice profile's first-run state names who can act.
+  The workspace's own setup is a step for an admin while it is open.
+  It is open without an active GitHub or GitLab connection, or without a repository in review scope.
+  The setup read of the workspace gives that fact only to an admin (`WorkspaceSetup.open`). The workspace's provider only chooses the words.
+  A deliberate setting, such as reviews turned off, is no step for anyone, because it is not a gap.
+- **The list holds independent steps.** That work can take several sessions.
+  A step that must come first, such as the AI choice, uses its own page ([GOV.UK task list](https://design-system.service.gov.uk/components/task-list/#when-to-use-this-component)).
+- **Few states, in task-list words.** Each step is **Done**, **In progress**, **To do**, or **Cannot start yet** ([GOV.UK complete multiple tasks](https://design-system.service.gov.uk/patterns/complete-multiple-tasks/)).
+  A step can wait for a step above it. It then shows **Cannot start yet** and has no link of its own.
+  The count is text, such as "2 of 3 done". It has no ring and no percentage.
+- **One Continue.** The list ends with one **Continue**. The line above it names the target.
+  It leads to the first setup step that the member can take now.
+  Sometimes no step is theirs to take, for example while the first review waits for their own work.
+  Then it opens the example of feedback.
+  It never leads to a step that waits for another step.
+- **A decision is not a step.** A member who chose No AI gets no first-review step. That choice is theirs.
+  A setting that only a workspace admin changes, such as practice reviews turned off, also leaves no step.
+  In both cases, the page's first-run state explains the reason, and an admin sees the link.
+- **No step reads feedback.** Reading the cards delivers them, so Get started never reads them and "read your first feedback" is not a step.
+- **The member can hide it, and undo that.** **Hide** takes it off their pages, and a toast offers **Undo**.
+  **Get started** in the account menu leads to the Get started page, which has **Show it again**.
+- **The server stores one fact: the member hid it.** `membership.get_started_hidden_at` holds it for one member in one workspace, so Get started is the same on each of the member's devices.
+  It decides only whether the offer shows, never what is true.
+  Nothing else is stored, not even that the member followed the example. A mark that only one browser knows would make the list different on each device.
+- **A second workspace asks only for what is new there.** The AI choice and a linked account belong to the member's account, so their steps are already done.
+
+The entry comes from the start card in [#3402](https://github.com/hephaestus-build/Hephaestus/pull/3402) by Valentin Grüner.
+It has sections, a status on each step, the next step marked, and one way on.
+His demo also showed four outcomes that this design keeps.
+The reader operates the real controls, and progress shows for each section and each step.
+The entry keeps its place while a level opens, and the way back is natural.
+The sidebar and real links give these outcomes without fixed layers, measured positions and cancelled clicks.
+
+## The example of feedback
+
+The example lets a new member follow one piece of feedback before their own first review.
+It is a made-up pull request: its feedback card, the review that cites the lines, and the revised work after a new commit.
+It replaces the guided tour, which walked through the page with a spotlight over an inert page.
+
+- **It has its own page.** The page is `/w/<workspace>/example`, and each step has its own address. Thus, the browser's Back button steps back through it and then out of it.
+  The member opens it from Get started. It never takes the place of the member's own page.
+- **Its guidance stands beside the real controls.** Each step has a short line in the page and then the real component: `PracticeFeedbackCard`, then `ReviewResultRow` with its citations.
+  Thus, the example changes when the product changes, and no overlay governs another overlay.
+- **It says what it is.** A region at the top of every step says "This is an example, not your work".
+  The page title and its main heading also say so.
+- **It reads nothing from the server and writes nothing to it.** The route has no loader and calls no query.
+  The data is the onboarding module's own, not a test fixture.
+  The member's own feedback feed is never read here, because a read of that feed delivers the feedback.
+  The card draws no rating, no Disagree, and no comment box, and no piece of work has an address.
+  Thus, nothing in it can write to the server, send, or leave the page.
+  It keeps no record, in the browser or on the server.
+- **It starts nothing live.** The example sends no question to the AI and no feedback.
+  A live request starts only from the person's own action on their own work, such as Send in Ask Hephaestus.
+  Feedback that the person did not ask for must not reach them (the first [non-negotiable](https://github.com/hephaestus-build/Hephaestus/blob/main/AGENTS.md#what-we-will-not-compromise-on)).
+  A route test enters the example from a deep link and preloads it.
+  It walks every step and goes back with the browser.
+  The test fails on a request to the feedback feed or a question to Ask Hephaestus.
+  It also fails on any request that is not a read.
+- **It has no loading or error state.** It reads nothing, so nothing can load or fail.
+  Its stories show each step, the keyboard path at 320 pixels, and dark mode.
+- **It returns to the opener.** **Leave the example**, or Back, returns to the page that the member came from, with its search.
+  The first-review step does not change, because only a real review changes it.
+
+## Motion and accessibility
+
+[`webapp/DESIGN.md` § Motion](https://github.com/hephaestus-build/Hephaestus/blob/main/webapp/DESIGN.md#motion) owns durations, easing, and reduced motion.
+For onboarding, motion only shows where something came from or where it went.
+A person can act before an animation ends ([HIG Motion](https://developer.apple.com/design/human-interface-guidelines/motion)).
+Content that arrives with the page does not animate in.
+
+If focus was inside a notice that leaves after an answer, focus moves to the page heading.
+Under reduced motion, the notice leaves at once.
+The saved answer stays visible in User settings, because a toast disappears on a timer.
+
+## Checklist for a change
+
+Before you add guidance, an empty state, or a first-run step, check these points:
+
+1. The text follows a real state, and a story shows each state.
+2. The server owns each fact that the text states.
+3. No text claims a time that the server did not measure.
+4. No example is about the reader's own work.
+5. Nothing opens on load. [Get started](#get-started) is an offer that the person opens.
+   A step in a list such as Get started is done only when the server says so.
+6. A fact that the person must keep also appears in a place that stays.
+7. The keyboard, screen-reader, and reduced-motion paths work.
+
+## Where each rule is tested
+
+| Rule | Test |
+|---|---|
+| Get started never opens by itself, and **Continue** leads to the first step that the member can take | `-practice-profile-route.test.tsx`, "waits in the sidebar while a step is open" |
+| On a narrow window, Get started is one line in the page, and its link moves focus to the Get started section | `-practice-profile-route.test.tsx`, "is one line in the page on a narrow window", and `e2e/get-started.spec.ts` at 320 px |
+| The sidebar button covers no focused control, and Escape gives focus back | `e2e/get-started.spec.ts` at 1280 px: a Tab walk through the whole Practice profile |
+| The example reads nothing from the server, writes nothing to it, and sends nothing | `-practice-profile-route.test.tsx`, "walks a new member through the example" |
+| Each state has a story: loading, read failed, setup to do, hidden, narrow, and dark | `GetStarted.stories.tsx`, `GetStartedPageSection.stories.tsx`, `FeedbackExamplePage.stories.tsx` |
+
+## Sources
+
+These are the main sources:
+
+- Apple Human Interface Guidelines: [Design principles](https://developer.apple.com/design/human-interface-guidelines/design-principles), [Onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding), [Alerts](https://developer.apple.com/design/human-interface-guidelines/alerts), [Writing](https://developer.apple.com/design/human-interface-guidelines/writing), [Motion](https://developer.apple.com/design/human-interface-guidelines/motion), [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility), [Offering help](https://developer.apple.com/design/human-interface-guidelines/offering-help).
+- Nielsen Norman Group:
+  - [Onboarding tutorials vs. contextual help](https://www.nngroup.com/articles/onboarding-tutorials/)
+  - [Designing empty states in complex applications](https://www.nngroup.com/articles/empty-state-interface-design/)
+  - [Modal and nonmodal dialogs](https://www.nngroup.com/articles/modal-nonmodal-dialog/)
+  - [Designing for long waits](https://www.nngroup.com/articles/designing-for-waits-and-interruptions/)
+  - [Tooltip guidelines](https://www.nngroup.com/articles/tooltip-guidelines/)
+  - [Accordions](https://www.nngroup.com/articles/accordions-complex-content/)
+- Products: [Shopify app onboarding](https://shopify.dev/docs/apps/design/user-experience/onboarding), [Shopify setup guide](https://shopify.dev/docs/api/app-home/patterns/compositions/setup-guide), [Primer feature onboarding](https://primer.style/product/ui-patterns/feature-onboarding/).
+- Research on progress: [Conrad et al. 2010](https://pmc.ncbi.nlm.nih.gov/articles/PMC2910434).
+- GOV.UK Design System: [Notification banner](https://design-system.service.gov.uk/components/notification-banner/), [Task list](https://design-system.service.gov.uk/components/task-list/), [Complete multiple tasks](https://design-system.service.gov.uk/patterns/complete-multiple-tasks/), [Confirmation pages](https://design-system.service.gov.uk/patterns/confirmation-pages/). Service Manual: [Writing for user interfaces](https://www.gov.uk/service-manual/design/writing-for-user-interfaces).
+- W3C: [WCAG 2.2](https://www.w3.org/TR/WCAG22/), [Focus Not Obscured](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html), [Reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html), [ARIA APG dialog pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+- UI SDK: [Popups](https://ui-sdk.dev/docs/react/popups).
+- Research: [Andersen et al., CHI 2012](https://grail.cs.washington.edu/wp-content/uploads/2015/08/andersen2012tio.pdf), [Amershi et al., CHI 2019](https://www.microsoft.com/en-us/research/publication/guidelines-for-human-ai-interaction/).
+- Design systems: [Carbon empty states](https://carbondesignsystem.com/patterns/empty-states-pattern/), [Primer empty states](https://primer.style/product/ui-patterns/empty-states/), [Google PAIR mental models](https://pair.withgoogle.com/chapter/mental-models/).
+- Products: [GitLab: Learn GitLab no longer a separate project](https://gitlab.com/gitlab-org/gitlab/-/issues/388970), [GitHub new user dashboard](https://github.blog/changelog/2025-06-12-new-user-dashboard-refresh), [Stripe sandboxes](https://docs.stripe.com/test-mode?locale=en-US), [Mattermost site health](https://docs.mattermost.com/administration-guide/manage/site-health-dashboard).

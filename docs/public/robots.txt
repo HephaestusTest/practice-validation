@@ -1,0 +1,8 @@
+# Hephaestus Documentation - robots.txt
+# https://docs.hephaestus.build/
+
+User-agent: *
+Allow: /
+
+# Sitemap location
+Sitemap: https://docs.hephaestus.build/sitemap.xml

@@ -1,0 +1,148 @@
+{
+	"title": "Hephaestus: database and tenancy",
+	"filename": "database",
+	"rows": [
+		{
+			"title": "Does the pool make requests wait?",
+			"panels": [
+				{
+					"title": "Connections in use against the maximum",
+					"description": "Per role.",
+					"expr": [
+						"sum by (runtime_role) (hikaricp_connections_active{job=\"hephaestus\"})",
+						"sum by (runtime_role) (hikaricp_connections_max{job=\"hephaestus\"})"
+					],
+					"alias": ["{{runtime_role}} active", "{{runtime_role}} maximum"],
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Acquire p95",
+					"description": "How long a request waits for a connection. The alert bound is 50 ms.",
+					"expr": [
+						"histogram_quantile(0.95, sum by (le, runtime_role) (rate(hikaricp_connections_acquire_seconds_bucket{job=\"hephaestus\"}[5m])))"
+					],
+					"alias": ["{{runtime_role}}"],
+					"unit": "s",
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Connection timeouts, per hour",
+					"description": "Each one failed a request.",
+					"expr": [
+						"sum by (runtime_role) (increase(hikaricp_connections_timeout_total{job=\"hephaestus\"}[1h]))"
+					],
+					"alias": ["{{runtime_role}}"],
+					"showLegend": true,
+					"width": 12
+				}
+			]
+		},
+		{
+			"title": "Which statements take the most time?",
+			"panels": [
+				{
+					"title": "Top statement time share",
+					"description": "Percent of execution time among exported statements in the last hour, per database. The exporter limits this set by lifetime execution time.",
+					"expr": [
+						"topk by (namespace, instance, datname) (5, 100 * sum by (namespace, instance, datname, queryid) (rate(pg_stat_statements_seconds_total{job=\"postgresql\",user!=\"hephaestus_monitor\"}[1h])) / on (namespace, instance, datname) group_left sum by (namespace, instance, datname) (rate(pg_stat_statements_seconds_total{job=\"postgresql\",user!=\"hephaestus_monitor\"}[1h])) > 0)"
+					],
+					"alias": ["{{datname}} {{queryid}} ({{instance}})"],
+					"unit": "%",
+					"showLegend": true,
+					"width": 12
+				}
+			]
+		},
+		{
+			"title": "How busy is PostgreSQL?",
+			"panels": [
+				{
+					"title": "Connections by database",
+					"expr": ["pg_stat_database_numbackends{job=\"postgresql\"}"],
+					"alias": ["{{datname}} ({{instance}})"],
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Locks held or requested, by mode",
+					"description": "This count includes held locks. Use pg_stat_activity to check which sessions wait.",
+					"expr": ["pg_locks_count{job=\"postgresql\"}"],
+					"alias": ["{{datname}} {{mode}} ({{instance}})"],
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Dead rows by table",
+					"description": "The ten highest dead-row estimates. This shows vacuum pressure.",
+					"expr": ["topk(10, pg_stat_user_tables_n_dead_tup{job=\"postgresql\"} > 0)"],
+					"alias": ["{{datname}} {{schemaname}}.{{relname}} ({{instance}})"],
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Replica replay lag",
+					"description": "Shown for replicas. Idle replicas can go without replay.",
+					"expr": [
+						"pg_replication_lag_seconds{job=\"postgresql\"} and on (namespace, instance) pg_replication_is_replica{job=\"postgresql\"} == 1"
+					],
+					"alias": ["{{instance}}"],
+					"unit": "s",
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Database sizes and bundled volume capacity",
+					"description": "Compare the database sizes with the provisioned capacity. WAL and other files also use the volume.",
+					"expr": [
+						"pg_database_size_bytes{job=\"postgresql\"}",
+						"max by (namespace) (database_volume_capacity_bytes{job=\"hephaestus\"})"
+					],
+					"alias": ["{{datname}} ({{instance}})", "{{namespace}} bundled volume"],
+					"unit": "bytes",
+					"showLegend": true,
+					"width": 12
+				}
+			]
+		},
+		{
+			"title": "Does tenancy hold?",
+			"panels": [
+				{
+					"title": "Reads that tenancy refused or reported, per day",
+					"description": "tenancy_violation_total, by table and enforcement mode.",
+					"expr": [
+						"sum by (table, mode) (increase(tenancy_violation_total{job=\"hephaestus\"}[1d]))"
+					],
+					"alias": ["{{table}} {{mode}}"],
+					"showLegend": true,
+					"width": 12
+				}
+			]
+		},
+		{
+			"title": "Does the archive keep up?",
+			"panels": [
+				{
+					"title": "WAL archive failing",
+					"description": "1 while the newest sample failed.",
+					"expr": ["max(database_wal_archive_failing{job=\"hephaestus\"})"],
+					"alias": ["failing"],
+					"showLegend": true,
+					"width": 6
+				},
+				{
+					"title": "Privacy jobs, per day",
+					"description": "Runs by job and outcome. The store keeps the job as exported_job.",
+					"expr": [
+						"sum by (exported_job, outcome) (increase(privacy_job_completed_total{job=\"hephaestus\"}[1d]))"
+					],
+					"alias": ["{{exported_job}} {{outcome}}"],
+					"showLegend": true,
+					"width": 6
+				}
+			]
+		}
+	]
+}

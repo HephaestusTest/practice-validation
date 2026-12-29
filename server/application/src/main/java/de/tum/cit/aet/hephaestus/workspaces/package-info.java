@@ -1,0 +1,47 @@
+/**
+ * Workspace module — multi-tenancy root: workspace lifecycle, membership, context filter, scoped
+ * HTTP routing.
+ *
+ * <p>The aggregate roots ({@code Workspace}, {@code Membership}) and the membership service live in
+ * the implicit root API. Sub-packages expose narrow {@link
+ * org.springframework.modulith.NamedInterface} contracts: {@code context} (tenancy ThreadLocal +
+ * scoped controllers), {@code authorization} (method-security annotations), {@code spi} (workspace-lifecycle inversion points).
+ *
+ * <p>Lifecycle events consumed cross-module live in {@code workspaces.event}, because Workspaces may not depend on a module that consumes them.
+ */
+@org.springframework.modulith.ApplicationModule(
+        displayName = "Workspaces",
+        allowedDependencies = {
+            "accounts::access",
+            "accounts::audited",
+            "accounts::auth-dto",
+            "accounts::auth-ratelimit",
+            "accounts::auth-reference",
+            "accounts::auth-spi",
+            "accounts::people",
+            "accounts::auth-types",
+            "accounts::auth-validation",
+            "accounts::authority",
+            "accounts::authority-spi",
+            "accounts::auditlog",
+            "accounts::current-account",
+            "accounts::event",
+            "accounts::identity",
+            "accounts::installed-client-kinds",
+            "accounts::mcp-spi",
+            "accounts::operator-statement",
+            "accounts::person-data",
+            "platform::counts",
+            "platform::errors",
+            "platform::evaluation",
+            "platform::logging",
+            "platform::metric-names",
+            "platform::persistence",
+            "platform::runtime",
+            "platform::security",
+            "platform::tenancy",
+            "platform::time",
+            "platform::web",
+        })
+@org.jspecify.annotations.NullMarked
+package de.tum.cit.aet.hephaestus.workspaces;

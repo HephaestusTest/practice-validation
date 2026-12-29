@@ -1,0 +1,463 @@
+package de.tum.cit.aet.hephaestus.architecture;
+
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.belongToAnyOf;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.library.GeneralCodingRules.ACCESS_STANDARD_STREAMS;
+import static de.tum.cit.aet.hephaestus.architecture.ArchitectureTestConstants.BASE_PACKAGE;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.AccessTarget;
+import com.tngtech.archunit.core.domain.JavaAccess;
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaMethod;
+import com.tngtech.archunit.core.domain.JavaModifier;
+import com.tngtech.archunit.lang.ArchCondition;
+import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+import de.tum.cit.aet.hephaestus.accounts.auth.domain.Account;
+import de.tum.cit.aet.hephaestus.accounts.privacy.spi.OwnerScope;
+import de.tum.cit.aet.hephaestus.mentor.metrics.MentorCount;
+import de.tum.cit.aet.hephaestus.mentor.metrics.MentorCounts;
+import de.tum.cit.aet.hephaestus.mentor.metrics.MentorReviewCounts;
+import de.tum.cit.aet.hephaestus.mentor.relationship.MentoringEventMetrics;
+import de.tum.cit.aet.hephaestus.mentor.relationship.MentoringLog;
+import de.tum.cit.aet.hephaestus.mentor.relationship.MentoringLogEvent;
+import de.tum.cit.aet.hephaestus.mentor.relationship.MentoringLogField;
+import de.tum.cit.aet.hephaestus.mentor.relationship.MentoringTrace;
+import de.tum.cit.aet.hephaestus.mentor.runtime.MentorEvent;
+import de.tum.cit.aet.hephaestus.mentor.runtime.ReplyShape;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.tracing.Tracer;
+import java.util.Formatter;
+import java.util.List;
+import java.util.ResourceBundle;
+import java.util.Set;
+import java.util.Timer;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Mentoring code uses the three typed telemetry emitters. Only the emitters use the telemetry libraries.
+ *
+ * <p>A producer may depend only on the packages and types that {@link #ALLOWED} names, minus the types that
+ * {@link #JDK_WRITE_POINTS} refuses. It may not access {@code System.out} or {@code System.err}, or make an access that
+ * {@link #WRITE_ACCESS} names. A new package changes the list in review, after a reviewer checks it for a method that writes
+ * its argument to a log, a console, a meter or a span. The rule catches an ordinary log call; it does not stop a
+ * deliberate detour through method handles, and it cannot see the message of an exception that the JDK prints.
+ */
+class MentoringLogFieldArchitectureTest extends HephaestusArchitectureTest {
+
+    /**
+     * The packages that a mentoring class may depend on. A package without a trailing {@code ..} excludes its
+     * subpackages, so {@code java.util} excludes {@code java.util.logging}. The mentor's existing dependencies
+     * outside these packages are listed in {@code mentoring-unapproved-types.txt}.
+     */
+    private static final String[] ALLOWED_PACKAGES = Stream.of(
+                    "java.lang",
+                    "java.lang.annotation",
+                    "java.lang.invoke",
+                    "java.lang.runtime",
+                    "java.math",
+                    "java.time..",
+                    "java.util",
+                    "java.util.function",
+                    "java.util.regex",
+                    "java.util.stream",
+                    "org.jspecify.annotations",
+                    "org.springframework.modulith",
+                    // Published ports. Modulith checks callers and AssessmentBoundaryArchitectureTest
+                    // separately restricts raw observations, including records in practices.spi.
+                    BASE_PACKAGE + ".agentruns.run.personal",
+                    BASE_PACKAGE + ".mentor.conversation.spi",
+                    BASE_PACKAGE + ".accounts.auth.spi",
+                    BASE_PACKAGE + ".accounts.authority.spi",
+                    BASE_PACKAGE + ".accounts.privacy.spi",
+                    BASE_PACKAGE + ".agentruns.spi",
+                    BASE_PACKAGE + ".delivery.spi",
+                    BASE_PACKAGE + ".practices.spi",
+                    BASE_PACKAGE + ".reviews.spi",
+                    BASE_PACKAGE + ".workspaces.authority.spi",
+                    BASE_PACKAGE + ".workspaces.spi",
+                    // API schema, JSON, validation, persistence and repository declarations.
+                    "com.fasterxml.jackson.annotation",
+                    "io.swagger.v3.oas.annotations..",
+                    "jakarta.annotation",
+                    "jakarta.persistence",
+                    "jakarta.validation",
+                    "jakarta.validation.constraints",
+                    "org.hibernate.annotations",
+                    "org.springframework.dao",
+                    "org.springframework.data.jpa.repository",
+                    "org.springframework.data.repository",
+                    "org.springframework.data.repository.query",
+                    // Component wiring, request mapping, scheduling and transactions.
+                    "org.springframework.boot.context.properties",
+                    "org.springframework.core.annotation",
+                    "org.springframework.scheduling.annotation",
+                    "org.springframework.security.access.prepost",
+                    "org.springframework.stereotype",
+                    "org.springframework.transaction.annotation",
+                    "org.springframework.transaction.support",
+                    "org.springframework.validation.annotation",
+                    "org.springframework.web.bind.annotation",
+                    "tools.jackson.databind.node")
+            .toArray(String[]::new);
+
+    // These packages also contain sinks or implementation details. Admit only the named types.
+    private static final Set<String> ALLOWED_TYPES = Set.of(
+            "java.io.IOException",
+            "java.io.Serializable",
+            "java.io.UncheckedIOException",
+            "java.nio.ByteBuffer",
+            "java.nio.charset.Charset",
+            "java.nio.charset.CharsetEncoder",
+            "java.nio.charset.StandardCharsets",
+            "java.security.MessageDigest",
+            "java.security.NoSuchAlgorithmException",
+            "java.sql.ResultSet",
+            "java.util.concurrent.ConcurrentHashMap",
+            "java.util.concurrent.ExecutorService",
+            "java.util.concurrent.Executors",
+            "java.util.concurrent.TimeUnit",
+            "lombok.Generated",
+            "org.springframework.beans.factory.ObjectProvider",
+            "org.springframework.core.io.ClassPathResource",
+            "org.springframework.http.HttpStatus",
+            "org.springframework.http.ProblemDetail",
+            "org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate",
+            "org.springframework.transaction.PlatformTransactionManager",
+            "org.springframework.web.ErrorResponseException",
+            "org.springframework.web.server.ResponseStatusException",
+            "tools.jackson.core.JacksonException",
+            "tools.jackson.databind.JsonNode",
+            "tools.jackson.databind.ObjectMapper",
+            // Shared contracts outside SPI packages. MentorCoreArchTest still checks who may dispatch.
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelUsage",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Answer",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Answer$Called",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Answer$Cut",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Answer$NoCall",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Answer$Refused",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$PersonalCall",
+            "de.tum.cit.aet.hephaestus.agentruns.run.model.RunModelCalls$Prompt",
+            "de.tum.cit.aet.hephaestus.platform.runtime.Lifecycle",
+            "de.tum.cit.aet.hephaestus.platform.egress.SilentModeQuery",
+            "de.tum.cit.aet.hephaestus.practices.contract.FeedbackDestination",
+            "de.tum.cit.aet.hephaestus.practices.contract.FeedbackMode",
+            "de.tum.cit.aet.hephaestus.practices.contract.FeedbackModeQuery",
+            "de.tum.cit.aet.hephaestus.practices.contract.FeedbackPlaces",
+            // What the attempt that wrote an answer read. It writes to no log, meter or span.
+            "de.tum.cit.aet.hephaestus.mentor.conversation.ConversationBasis",
+            "de.tum.cit.aet.hephaestus.mentor.conversation.SlackMessageTime",
+            "de.tum.cit.aet.hephaestus.mentor.spi.ConversationEligibility",
+            "de.tum.cit.aet.hephaestus.mentor.spi.FeedbackCompositionTrace",
+            "de.tum.cit.aet.hephaestus.mentor.spi.PracticePageSupport",
+            "de.tum.cit.aet.hephaestus.platform.persistence.StorableText",
+            "de.tum.cit.aet.hephaestus.platform.tenancy.WorkspaceAgnostic",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionKind",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionRequest",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionRequest$Options",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionRevisions",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionState",
+            "de.tum.cit.aet.hephaestus.delivery.action.ActionStopReason",
+            "de.tum.cit.aet.hephaestus.delivery.action.AgentActions",
+            "de.tum.cit.aet.hephaestus.delivery.action.DeliveryKeys",
+            "de.tum.cit.aet.hephaestus.delivery.action.DeliveryKeys$Kind",
+            "de.tum.cit.aet.hephaestus.delivery.action.LaneAction",
+            "de.tum.cit.aet.hephaestus.delivery.action.RestoreScope$SourceTime",
+            "de.tum.cit.aet.hephaestus.accounts.access.RequiresRecentSignIn",
+            "de.tum.cit.aet.hephaestus.accounts.access.RequiresRecentSignIn$When",
+            "de.tum.cit.aet.hephaestus.accounts.audited.AuditLedger",
+            "de.tum.cit.aet.hephaestus.accounts.audited.Audited",
+            "de.tum.cit.aet.hephaestus.accounts.auth.domain.Account$Status",
+            "de.tum.cit.aet.hephaestus.accounts.auth.domain.AiChoice",
+            "de.tum.cit.aet.hephaestus.platform.errors.MentoringProblems",
+            "de.tum.cit.aet.hephaestus.platform.errors.ProblemType",
+            // A route of a workspace declares its scope, its role and its audit row. An entry of the settings audit is
+            // a
+            // record of the caller, and ConfigAuditSnapshotArchTest checks its fields.
+            "de.tum.cit.aet.hephaestus.accounts.access.RecentSignInExempt",
+            "de.tum.cit.aet.hephaestus.accounts.audit.spi.ConfigAuditEntityType",
+            "de.tum.cit.aet.hephaestus.accounts.audit.spi.ConfigAuditEntry",
+            "de.tum.cit.aet.hephaestus.accounts.auditlog.AuditLog",
+            "de.tum.cit.aet.hephaestus.accounts.audit.spi.ConfigAuditSnapshot",
+            "de.tum.cit.aet.hephaestus.workspaces.authorization.RequireAtLeastWorkspaceAdmin",
+            "de.tum.cit.aet.hephaestus.workspaces.context.TeamOnly",
+            "de.tum.cit.aet.hephaestus.workspaces.context.WorkspaceContext",
+            "de.tum.cit.aet.hephaestus.workspaces.context.WorkspaceScopedController",
+            // A settings route answers with the state it holds and refuses a change of an older state.
+            "org.springframework.http.ResponseEntity",
+            "org.springframework.http.ResponseEntity$BodyBuilder",
+            "de.tum.cit.aet.hephaestus.platform.errors.EntityNotFoundException",
+            "de.tum.cit.aet.hephaestus.platform.errors.PreconditionFailedException",
+            "de.tum.cit.aet.hephaestus.platform.errors.PreconditionRequiredException",
+            "de.tum.cit.aet.hephaestus.platform.web.EntityTagPrecondition",
+            // A tool of the MCP server. The context holder logs only the ids of a workspace.
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpScope",
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpTool",
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpToolFor",
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpTools",
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpTools$Effect",
+            "de.tum.cit.aet.hephaestus.accounts.mcp.McpTools$Text",
+            "io.modelcontextprotocol.spec.McpSchema$CallToolResult",
+            "io.modelcontextprotocol.spec.McpSchema$Tool",
+            "org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty",
+            "tools.jackson.databind.json.JsonMapper",
+            "de.tum.cit.aet.hephaestus.workspaces.context.WorkspaceContextHolder",
+            // A new workspace gets its settings in the transaction that creates it.
+            "de.tum.cit.aet.hephaestus.workspaces.events.WorkspaceCreatedEvent",
+            "org.springframework.transaction.event.TransactionPhase",
+            "org.springframework.transaction.event.TransactionalEventListener",
+            // Which board reviews still wait for feedback, by id, and the kind of a refused write.
+            "de.tum.cit.aet.hephaestus.mentor.feedback.OpenBoardFeedback",
+            "org.hibernate.exception.ConstraintViolationException",
+            "org.hibernate.exception.ConstraintViolationException$ConstraintKind",
+            "de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnAgentRuntime",
+            "de.tum.cit.aet.hephaestus.platform.runtime.ConditionalOnServerRole",
+            "de.tum.cit.aet.hephaestus.platform.security.SystemSecrets",
+            "de.tum.cit.aet.hephaestus.platform.web.LabelDTO",
+            "de.tum.cit.aet.hephaestus.platform.web.MentoringCopy");
+
+    /**
+     * The types of an allowed package that write a caller's value to a log or a console, that start a process whose
+     * arguments the JDK can log, or that name a thread, whose name the JDK prints with an uncaught exception. A
+     * mentoring class needs none of them.
+     */
+    private static final DescribedPredicate<JavaClass> JDK_WRITE_POINTS = belongToAnyOf(
+            System.Logger.class,
+            System.LoggerFinder.class,
+            IO.class,
+            Formatter.class,
+            ProcessBuilder.class,
+            Runtime.class,
+            ThreadGroup.class,
+            ResourceBundle.class,
+            Thread.Builder.class,
+            Thread.UncaughtExceptionHandler.class,
+            Timer.class);
+
+    /**
+     * A call to, or a reference to, a method that prints a throwable, or that creates or renames a thread. ArchUnit's
+     * stream condition sees only a direct call to {@code printStackTrace}, not a method reference. A mentoring class
+     * may still read the current thread.
+     */
+    private static final DescribedPredicate<JavaAccess<?>> WRITE_ACCESS = DescribedPredicate.describe(
+            "a method that prints a throwable or names a thread",
+            access -> access.getTarget() instanceof AccessTarget.CodeUnitAccessTarget target
+                    && ((target.getName().equals("printStackTrace")
+                                    && target.getOwner().isAssignableTo(Throwable.class))
+                            || (target.getOwner().isAssignableTo(Thread.class)
+                                    && (target.getName().equals("<init>")
+                                            || target.getName().equals("setName")))));
+
+    private static final DescribedPredicate<JavaClass> IN_ALLOWED_PACKAGE =
+            resideInAnyPackage(ALLOWED_PACKAGES).or(MentoringModules.CODE);
+
+    private static final DescribedPredicate<JavaClass> ALLOWED =
+            DescribedPredicate.describe("an approved dependency", (JavaClass type) -> {
+                JavaClass base = type.getBaseComponentType();
+                return base.isPrimitive()
+                        || ALLOWED_TYPES.contains(base.getName())
+                        || (IN_ALLOWED_PACKAGE.test(base) && !JDK_WRITE_POINTS.test(base));
+            });
+
+    private static final ArchCondition<JavaClass> RAW_DEPENDENCY = new ArchCondition<>("access an unapproved type") {
+        @Override
+        public void check(JavaClass owner, ConditionEvents events) {
+            for (var dependency : owner.getDirectDependenciesFromSelf()) {
+                var target = dependency.getTargetClass().getBaseComponentType();
+                if (!ALLOWED.test(target)
+                        && !emitterDependency(owner, target)
+                        && !(MentoringModules.PERSON_DATA_ADAPTER.test(owner)
+                                && PERSON_DATA_STORE_TYPES.test(target))) {
+                    // A counter or registry declaration writes nothing. Count bindings only in the meter
+                    // rule below. Keep all other accesses, including increments and constructor calls.
+                    if (target.isEquivalentTo(Counter.class)
+                            || target.isEquivalentTo(MeterRegistry.class)
+                            || target.isEquivalentTo(Counter.Builder.class)) {
+                        var accesses = dependency.convertTo(JavaAccess.class);
+                        if (accesses.isEmpty() || accesses.stream().anyMatch(METER_WRITE_OUTSIDE_CONSTRUCTOR::test))
+                            continue;
+                    }
+                    // Group declarations by type. Keep each call, field access and method reference distinct.
+                    String detail = dependency.getSourceCodeLocation().getLineNumber() == 0
+                            ? owner.getName() + " -> " + target.getName()
+                            : dependency.getDescription();
+                    events.add(SimpleConditionEvent.satisfied(owner, detail));
+                }
+            }
+        }
+    };
+
+    /**
+     * The packages that an adapter of the privacy SPI may also use: Spring JDBC, as the stores of the SPI do, its own
+     * package, and the packages of the owners whose rows it exports or erases. A new owner needs a line here.
+     */
+    private static final DescribedPredicate<JavaClass> PERSON_DATA_STORE_TYPES = resideInAnyPackage(
+                    "org.springframework.jdbc..",
+                    BASE_PACKAGE + ".mentor.adapter.privacy",
+                    BASE_PACKAGE + ".mentor.feedback",
+                    BASE_PACKAGE + ".platform.runtime",
+                    BASE_PACKAGE + ".reviews.model",
+                    BASE_PACKAGE + ".reviews.review.report",
+                    BASE_PACKAGE + ".work.api",
+                    BASE_PACKAGE + ".work.spi")
+            .and(DescribedPredicate.not(JDK_WRITE_POINTS));
+
+    /** The typed meter owners. Each fixes its meter names and labels and takes only closed codes. */
+    private static final List<Class<?>> METER_OWNERS =
+            List.of(MentoringEventMetrics.class, MentorCounts.class, MentorReviewCounts.class);
+
+    private static boolean emitterDependency(JavaClass owner, JavaClass target) {
+        var targetPackage = target.getPackageName();
+        if (owner.isEquivalentTo(MentoringLog.class)) return targetPackage.startsWith("org.slf4j");
+        if (owner.isEquivalentTo(MentoringTrace.class)) return targetPackage.equals("io.micrometer.tracing");
+        return METER_OWNERS.stream().anyMatch(owner::isEquivalentTo)
+                && targetPackage.equals("io.micrometer.core.instrument");
+    }
+
+    private static final DescribedPredicate<JavaAccess<?>> METER_WRITE_OUTSIDE_CONSTRUCTOR =
+            DescribedPredicate.describe(
+                    "bind a metric outside the constructor",
+                    access -> access.getOrigin() instanceof JavaMethod
+                            && access.getTargetOwner().getPackageName().startsWith("io.micrometer.core.instrument")
+                            && !(access.getTargetOwner().isAssignableTo(Counter.class)
+                                    && access.getTarget() instanceof AccessTarget.MethodCallTarget method
+                                    && method.getName().equals("increment")
+                                    && method.getRawParameterTypes().isEmpty()));
+
+    /** The Mentor's own code and its adapters of the privacy SPI, which log, write and count like the rest. */
+    private static final DescribedPredicate<JavaClass> OWN_CODE =
+            MentoringModules.CODE.or(MentoringModules.PERSON_DATA_ADAPTER);
+
+    private static final ArchRule TYPED_TELEMETRY_ONLY = noClasses()
+            .that(OWN_CODE)
+            .should(RAW_DEPENDENCY)
+            .because("only a typed emitter may use a telemetry library");
+
+    private static final ArchRule NO_DIRECT_WRITES = noClasses()
+            .that(OWN_CODE)
+            .should(ACCESS_STANDARD_STREAMS)
+            .orShould()
+            .accessTargetWhere(WRITE_ACCESS)
+            .because("mentoring logs, spans and meters use typed emitters that enforce the field class policy");
+
+    private static final ArchRule METERS_BOUND_AT_CONSTRUCTION = noClasses()
+            .that(OWN_CODE)
+            .should()
+            .accessTargetWhere(METER_WRITE_OUTSIDE_CONSTRUCTOR)
+            .because("mentoring methods only increment counters that already have their declared labels");
+
+    @Test
+    void shouldAvoidDirectWrites() {
+        NO_DIRECT_WRITES.check(classes);
+    }
+
+    @Test
+    void shouldUseTypedTelemetryEmitters() {
+        LegacyBoundaryBaseline.assertRuleMatches(
+                "mentoring-unapproved-types",
+                TYPED_TELEMETRY_ONLY,
+                classes,
+                "Use the typed emitters for telemetry. Remove a dependency when its last use goes away");
+    }
+
+    @Test
+    void shouldBindMetersAtConstruction() {
+        LegacyBoundaryBaseline.assertRuleMatches(
+                "mentoring-meter-bindings",
+                METERS_BOUND_AT_CONSTRUCTION,
+                classes,
+                "Bind metrics at construction and increment the declared counter");
+    }
+
+    @Test
+    void shouldOnlyExposeTypedEmitterInputs() {
+        checkEmitterInputs(classes.get(MentoringLog.class));
+        checkEmitterInputs(classes.get(MentoringTrace.class));
+        checkEmitterInputs(classes.get(MentoringEventMetrics.class));
+        checkEmitterInputs(classes.get(MentorCounts.class), MentorCount.class, ReplyShape.class);
+        checkEmitterInputs(classes.get(MentorReviewCounts.class), MentorEvent.Reason.class);
+    }
+
+    private static void checkEmitterInputs(JavaClass emitter, Class<?>... codes) {
+        var allowed = belongToAnyOf(
+                        Class.class,
+                        Throwable.class,
+                        MentoringLogEvent.class,
+                        MentoringLogField.class,
+                        MeterRegistry.class,
+                        Tracer.class)
+                .or(belongToAnyOf(codes));
+        assertThat(emitter.getCodeUnits())
+                .filteredOn(unit -> !unit.getModifiers().contains(JavaModifier.PRIVATE))
+                .allSatisfy(unit -> assertThat(unit.getRawParameterTypes())
+                        .as("Inputs of %s", unit.getFullName())
+                        .allMatch(type -> allowed.test(type.getBaseComponentType())));
+    }
+
+    @Test
+    void shouldApprovePublishedPortsButNotTheirImplementations() {
+        AllowlistEntries.assertEachNamesAClass(
+                "ALLOWED_TYPES",
+                ALLOWED_TYPES.stream()
+                        .filter(name -> name.startsWith(BASE_PACKAGE + "."))
+                        .toList(),
+                classes);
+        assertThat(ALLOWED.test(classes.get(OwnerScope.class))).isTrue();
+        assertThat(ALLOWED.test(classes.get(Account.class))).isFalse();
+    }
+
+    /** The rule finds each write that the fixture makes: a library log call, a span, a meter and the JDK accesses. */
+    @Test
+    void shouldReportEveryTelemetryWriteInAMentoringPackage() {
+        JavaClasses fixture = classesWithTests.that(DescribedPredicate.describe(
+                "the violation fixture",
+                type -> type.getName()
+                        .equals("de.tum.cit.aet.hephaestus.mentor.relationship.MentoringTelemetryViolationFixture")));
+        assertThat(fixture).isNotEmpty();
+
+        assertThatThrownBy(() -> TYPED_TELEMETRY_ONLY.check(fixture))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("calls method <org.slf4j.Logger.info(")
+                .hasMessageContaining("calls method <io.opentelemetry.api.trace.Span.setAttribute(")
+                .hasMessageContaining("calls method <io.micrometer.core.instrument.Counter.increment()>")
+                .hasMessageContaining("calls method <io.micrometer.core.instrument.MeterRegistry.counter(")
+                .hasMessageNotContaining("Counter$Builder.tag(")
+                .hasMessageContaining("calls method <org.springframework.core.log.LogAccessor.info(")
+                .hasMessageContaining("calls method <reactor.core.publisher.Mono.log(")
+                .hasMessageContaining("calls method <java.lang.System$Logger.log(")
+                .hasMessageContaining("calls method <java.lang.System$LoggerFinder.getLogger(")
+                .hasMessageContaining("calls method <java.util.logging.Logger.info(")
+                .hasMessageContaining("calls method <java.lang.IO.println(")
+                .hasMessageContaining("calls constructor <java.util.Formatter.<init>(")
+                .hasMessageContaining("calls method <java.lang.Thread$UncaughtExceptionHandler.uncaughtException(")
+                .hasMessageContaining("calls method <java.lang.Thread$Builder$OfVirtual.name(")
+                .hasMessageContaining("calls constructor <java.util.Timer.<init>(")
+                .hasMessageContaining("calls constructor <java.lang.ProcessBuilder.<init>(")
+                .hasMessageContaining("calls method <java.lang.Runtime.getRuntime()>")
+                .hasMessageContaining("calls constructor <java.lang.ThreadGroup.<init>(")
+                .hasMessageContaining("calls method <java.util.ResourceBundle.getBundle(");
+
+        assertThatThrownBy(() -> NO_DIRECT_WRITES.check(fixture))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("references method <java.lang.Throwable.printStackTrace()>")
+                .hasMessageContaining("gets field <java.lang.System.err>")
+                .hasMessageContaining("calls constructor <java.lang.Thread.<init>(")
+                .hasMessageContaining("calls method <java.lang.Thread.setName(");
+
+        assertThatThrownBy(() -> METERS_BOUND_AT_CONSTRUCTION.check(fixture))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("calls method <io.micrometer.core.instrument.Counter$Builder.tag(");
+        assertThatThrownBy(() -> fixture.forEach(MentoringLogFieldArchitectureTest::checkEmitterInputs))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("java.lang.String");
+    }
+}

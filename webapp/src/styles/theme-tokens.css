@@ -1,0 +1,422 @@
+/* Shared by the web app, the extension and the docs. */
+
+@custom-variant dark (&:is(.dark *));
+
+/* Only the letters in Hephaestus. See docs/contributor/brand-assets.mdx for the source and licence. */
+@font-face {
+	font-family: "Hephaestus Wordmark";
+	src: url("./wordmark.woff2") format("woff2");
+	font-weight: 600;
+	font-display: swap;
+}
+
+@theme {
+	--font-wordmark: "Hephaestus Wordmark", var(--font-sans);
+	/* In the Linux browser image, system-ui resolves to a face with no bold weight. */
+	--font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+}
+
+/*
+ * Keep text and surfaces neutral. Reserve warm hues for the flame, actions, selections and focus.
+ * Hover on a row uses a neutral fill.
+ *
+ * `.light` scopes the light tokens to a subtree of a dark page, as `.dark` does on a light one.
+ * Only the tokens: the `dark:` variant still follows the page.
+ */
+:root,
+.light {
+	--background: oklch(1 0 0);
+	--foreground: oklch(0.17 0 0);
+	--card: oklch(1 0 0);
+	--card-foreground: oklch(0.17 0 0);
+	--popover: oklch(1 0 0);
+	--popover-foreground: oklch(0.17 0 0);
+	/* A drawer level another level covers. Light mode recedes it with the drawer's brightness filter. */
+	--popover-covered: oklch(1 0 0);
+	/* What a modal drawer lays over the page behind it. */
+	--scrim: oklch(0.17 0 0 / 28%);
+	/* Ember deep enough for white words. Hover deepens it: a translucent fill loses their contrast. */
+	--primary: oklch(0.585 0.2 36);
+	--primary-hover: oklch(0.54 0.189 35);
+	--primary-foreground: oklch(1 0 0);
+	--secondary: oklch(0.949 0.003 260);
+	--secondary-hover: oklch(0.91 0.005 260);
+	--secondary-foreground: oklch(0.2 0 0);
+	--muted: oklch(0.965 0 0);
+	--muted-foreground: oklch(0.505 0.004 265);
+	--accent: oklch(0.965 0 0);
+	--accent-foreground: oklch(0.2 0 0);
+	/* A red label on a tinted row needs a deeper red than a button with white text. */
+	--destructive: oklch(0.525 0.204 25);
+	--destructive-fill: oklch(0.585 0.222 25);
+	--destructive-hover: var(--destructive);
+	--destructive-foreground: oklch(1 0 0);
+	--success: oklch(0.49 0.125 152);
+	--success-foreground: oklch(0.99 0 0);
+	--warning: oklch(0.505 0.107 72);
+	--warning-tint: oklch(0.815 0.16 81);
+	--warning-foreground: oklch(0.99 0 0);
+	--border: oklch(0.922 0 0);
+	--input: oklch(0.91 0 0);
+	/* The lightest edge that keeps 3:1 on the page, the sidebar and `muted`. */
+	--control-edge: oklch(0.64 0.004 265);
+	/* One focus color for every control, also a destructive or an invalid one. The edge of a field says
+	   what is wrong, and the halo says where the reader is. */
+	--ring: oklch(0.56 0.19 36);
+	/* The halo alone shows focus on a control without an edge, so it has the contrast of an edge. */
+	--focus-halo: color-mix(in oklab, var(--ring) 75%, transparent);
+	--chart-1: oklch(0.67 0.21 40);
+	--chart-2: oklch(0.555 0.094 192);
+	--chart-3: oklch(0.54 0.184 260);
+	--chart-4: oklch(0.66 0.132 82);
+	--chart-5: oklch(0.555 0.175 310);
+	--radius: 0.625rem;
+	--sidebar: oklch(0.982 0 0);
+	--sidebar-foreground: oklch(0.17 0 0);
+	/* Ink: the sidebar uses it for the tile of a workspace, which is an identity and not an action. */
+	--sidebar-primary: oklch(0.2 0 0);
+	--sidebar-primary-foreground: oklch(0.99 0 0);
+	--sidebar-accent: oklch(0.945 0 0);
+	--sidebar-accent-foreground: oklch(0.2 0 0);
+	--sidebar-border: oklch(0.92 0 0);
+	--sidebar-ring: oklch(0.56 0.19 36);
+	--code: oklch(0.98 0 0);
+	--code-header: oklch(0.955 0 0);
+
+	/* Ember for a mark without words: an edge, a dot, a bar. Words on it are ink in both modes. */
+	--brand: oklch(0.67 0.21 40);
+	--brand-foreground: oklch(0.17 0 0);
+	/* Ember for words and small icons, deep enough to read on white and on its own wash. */
+	--highlight: oklch(0.55 0.187 36);
+	--highlight-foreground: oklch(0.99 0 0);
+	/* The one warm surface of a page, and the words or the row that Hephaestus points at. */
+	--warm: oklch(0.96 0.029 52);
+	--warm-foreground: oklch(0.17 0 0);
+	--marked: oklch(0.913 0.059 54);
+	--marked-foreground: oklch(0.17 0 0);
+	/* Low elevation for a movable control or a floating panel. */
+	--paper: 0 1px 1px rgb(0 0 0 / 0.04), 0 10px 20px -14px rgb(0 0 0 / 0.18);
+	--raised: 0 2px 4px rgb(0 0 0 / 0.06), 0 18px 36px -16px rgb(0 0 0 / 0.28);
+
+	--button-outline: var(--background);
+	--button-outline-hover: var(--muted);
+	--button-outline-edge: var(--border);
+	--button-ghost-hover: var(--muted);
+	--highlight-wash: color-mix(in oklab, var(--warm) 55%, transparent);
+	--success-wash: color-mix(in oklab, var(--success) 9%, transparent);
+	--badge-destructive: color-mix(in oklab, var(--destructive) 10%, transparent);
+	--badge-success: color-mix(in oklab, var(--success) 10%, transparent);
+	--badge-warning: color-mix(in oklab, var(--warning-tint) 18%, transparent);
+	--success-pressed: color-mix(in oklab, var(--success) 10%, transparent);
+	--success-pressed-hover: color-mix(in oklab, var(--success) 13%, transparent);
+	--destructive-pressed: color-mix(in oklab, var(--destructive) 6%, transparent);
+	--destructive-pressed-hover: color-mix(in oklab, var(--destructive) 9%, transparent);
+
+	/* Group colors distinguish groups on practice surfaces and in the catalog. */
+	--group-red: oklch(93.6% 0.032 17.717);
+	--group-red-foreground: oklch(50.5% 0.213 27.518);
+	--group-orange: oklch(95.4% 0.038 75.164);
+	--group-orange-foreground: oklch(47% 0.157 37.304);
+	--group-amber: oklch(96.2% 0.059 95.617);
+	--group-amber-foreground: oklch(47.3% 0.137 46.201);
+	--group-yellow: oklch(97.3% 0.071 103.193);
+	--group-yellow-foreground: oklch(47.6% 0.114 61.907);
+	--group-lime: oklch(96.7% 0.067 122.328);
+	--group-lime-foreground: oklch(45.3% 0.124 130.933);
+	--group-green: oklch(96.2% 0.044 156.743);
+	--group-green-foreground: oklch(52.6% 0.154 150.069);
+	--group-emerald: oklch(95% 0.052 163.051);
+	--group-emerald-foreground: oklch(50.8% 0.118 165.612);
+	--group-teal: oklch(95.3% 0.051 180.801);
+	--group-teal-foreground: oklch(51.1% 0.096 186.391);
+	--group-cyan: oklch(95.6% 0.045 203.388);
+	--group-cyan-foreground: oklch(45% 0.085 224.283);
+	--group-sky: oklch(95.1% 0.026 236.824);
+	--group-sky-foreground: oklch(50% 0.134 242.749);
+	--group-blue: oklch(93.2% 0.032 255.585);
+	--group-blue-foreground: oklch(48.8% 0.243 264.376);
+	--group-indigo: oklch(93% 0.034 272.788);
+	--group-indigo-foreground: oklch(45.7% 0.24 277.023);
+	--group-violet: oklch(94.3% 0.029 294.588);
+	--group-violet-foreground: oklch(49.1% 0.27 292.581);
+	--group-purple: oklch(94.6% 0.033 307.174);
+	--group-purple-foreground: oklch(49.6% 0.265 301.924);
+	--group-fuchsia: oklch(95.2% 0.037 318.852);
+	--group-fuchsia-foreground: oklch(51.8% 0.253 323.949);
+	--group-pink: oklch(94.8% 0.028 342.258);
+	--group-pink-foreground: oklch(52.5% 0.223 3.958);
+	--group-rose: oklch(94.1% 0.03 12.58);
+	--group-rose-foreground: oklch(51.4% 0.222 16.935);
+	--group-slate: oklch(96.8% 0.007 247.896);
+	--group-slate-foreground: oklch(37.2% 0.044 257.287);
+	--group-gray: oklch(96.7% 0.003 264.542);
+	--group-gray-foreground: oklch(37.3% 0.034 259.733);
+	--group-zinc: oklch(96.7% 0.001 286.375);
+	--group-zinc-foreground: oklch(37% 0.013 285.805);
+	--group-stone: oklch(97% 0.001 106.424);
+	--group-stone-foreground: oklch(37.4% 0.01 67.558);
+}
+
+.dark {
+	/*
+	 * Elevation in dark mode is a lighter surface, not a shadow: a shadow or a dimming filter barely
+	 * changes a near-black surface. Page 0.15 < card 0.187 < overlay 0.218; a covered drawer level
+	 * recedes to 0.172, below the level in front of it.
+	 */
+	--background: oklch(0.15 0 0);
+	--foreground: oklch(0.97 0 0);
+	--card: oklch(0.187 0 0);
+	--card-foreground: oklch(0.97 0 0);
+	--popover: oklch(0.218 0 0);
+	--popover-foreground: oklch(0.97 0 0);
+	--popover-covered: oklch(0.172 0 0);
+	--scrim: oklch(0 0 0 / 55%);
+	--primary: oklch(0.7 0.2 43);
+	--primary-hover: oklch(0.755 0.166 51);
+	--primary-foreground: oklch(0.17 0 0);
+	--secondary: oklch(0.293 0.004 260);
+	--secondary-hover: oklch(0.35 0.006 260);
+	--secondary-foreground: oklch(0.97 0 0);
+	--muted: oklch(0.275 0 0);
+	--muted-foreground: oklch(0.72 0.004 265);
+	--accent: oklch(0.275 0 0);
+	--accent-foreground: oklch(0.97 0 0);
+	--destructive: oklch(0.715 0.175 24);
+	--destructive-fill: var(--destructive);
+	--destructive-hover: oklch(0.76 0.14 24);
+	--destructive-foreground: oklch(0.17 0 0);
+	--success: oklch(0.78 0.16 153);
+	--success-foreground: oklch(0.17 0 0);
+	--warning: oklch(0.84 0.155 83);
+	--warning-tint: var(--warning);
+	--warning-foreground: oklch(0.17 0 0);
+	--border: oklch(0.31 0 0);
+	--input: oklch(0.355 0 0);
+	--control-edge: oklch(0.54 0.004 265);
+	--ring: oklch(0.755 0.16 50);
+	--focus-halo: color-mix(in oklab, var(--ring) 55%, transparent);
+	--chart-1: oklch(0.72 0.17 47);
+	--chart-2: oklch(0.755 0.12 190);
+	--chart-3: oklch(0.72 0.14 260);
+	--chart-4: oklch(0.83 0.148 85);
+	--chart-5: oklch(0.735 0.156 310);
+	--sidebar: oklch(0.178 0 0);
+	--sidebar-foreground: oklch(0.97 0 0);
+	--sidebar-primary: oklch(0.97 0 0);
+	--sidebar-primary-foreground: oklch(0.2 0 0);
+	--sidebar-accent: oklch(0.255 0 0);
+	--sidebar-accent-foreground: oklch(0.97 0 0);
+	--sidebar-border: oklch(0.27 0 0);
+	--sidebar-ring: oklch(0.755 0.16 50);
+	--code: oklch(0.168 0 0);
+	--code-header: oklch(0.218 0 0);
+
+	--brand: oklch(0.7 0.2 43);
+	--brand-foreground: oklch(0.17 0 0);
+	--highlight: oklch(0.755 0.16 50);
+	--highlight-foreground: oklch(0.17 0 0);
+	--warm: oklch(0.287 0.043 39);
+	--warm-foreground: oklch(0.97 0 0);
+	--marked: oklch(0.417 0.101 40);
+	--marked-foreground: oklch(0.97 0 0);
+	--paper: inset 0 1px rgb(255 255 255 / 0.035), 0 2px 6px rgb(0 0 0 / 0.15);
+	--raised: 0 18px 36px -12px rgb(0 0 0 / 0.6);
+
+	--button-outline: color-mix(in oklab, var(--input) 30%, transparent);
+	--button-outline-hover: color-mix(in oklab, var(--input) 55%, transparent);
+	--button-outline-edge: var(--input);
+	--button-ghost-hover: color-mix(in oklab, var(--muted) 60%, transparent);
+	--highlight-wash: color-mix(in oklab, var(--warm) 60%, transparent);
+	--success-wash: color-mix(in oklab, var(--success) 13%, transparent);
+	--badge-destructive: color-mix(in oklab, var(--destructive) 10%, transparent);
+	--badge-success: color-mix(in oklab, var(--success) 20%, transparent);
+	--badge-warning: color-mix(in oklab, var(--warning-tint) 20%, transparent);
+	--success-pressed: color-mix(in oklab, var(--success) 18%, transparent);
+	--success-pressed-hover: color-mix(in oklab, var(--success) 23%, transparent);
+	--destructive-pressed: color-mix(in oklab, var(--destructive) 13%, transparent);
+	--destructive-pressed-hover: color-mix(in oklab, var(--destructive) 17%, transparent);
+
+	--group-red: oklch(25.8% 0.092 26.042);
+	--group-red-foreground: oklch(88.5% 0.062 18.334);
+	--group-orange: oklch(26.6% 0.079 36.259);
+	--group-orange-foreground: oklch(90.1% 0.076 70.697);
+	--group-amber: oklch(27.9% 0.077 45.635);
+	--group-amber-foreground: oklch(92.4% 0.12 95.746);
+	--group-yellow: oklch(28.6% 0.066 53.813);
+	--group-yellow-foreground: oklch(94.5% 0.129 101.54);
+	--group-lime: oklch(27.4% 0.072 132.109);
+	--group-lime-foreground: oklch(93.8% 0.127 124.321);
+	--group-green: oklch(26.6% 0.065 152.934);
+	--group-green-foreground: oklch(92.5% 0.084 155.995);
+	--group-emerald: oklch(26.2% 0.051 172.552);
+	--group-emerald-foreground: oklch(90.5% 0.093 164.15);
+	--group-teal: oklch(27.7% 0.046 192.524);
+	--group-teal-foreground: oklch(91% 0.096 180.426);
+	--group-cyan: oklch(30.2% 0.056 229.695);
+	--group-cyan-foreground: oklch(91.7% 0.08 205.041);
+	--group-sky: oklch(29.3% 0.066 243.157);
+	--group-sky-foreground: oklch(90.1% 0.058 230.902);
+	--group-blue: oklch(28.2% 0.091 267.935);
+	--group-blue-foreground: oklch(88.2% 0.059 254.128);
+	--group-indigo: oklch(25.7% 0.09 281.288);
+	--group-indigo-foreground: oklch(87% 0.065 274.039);
+	--group-violet: oklch(28.3% 0.141 291.089);
+	--group-violet-foreground: oklch(89.4% 0.057 293.283);
+	--group-purple: oklch(29.1% 0.149 302.717);
+	--group-purple-foreground: oklch(90.2% 0.063 306.703);
+	--group-fuchsia: oklch(29.3% 0.136 325.661);
+	--group-fuchsia-foreground: oklch(90.3% 0.076 319.62);
+	--group-pink: oklch(28.4% 0.109 3.907);
+	--group-pink-foreground: oklch(89.9% 0.061 343.231);
+	--group-rose: oklch(27.1% 0.105 12.094);
+	--group-rose-foreground: oklch(89.2% 0.058 10.001);
+	--group-slate: oklch(27.9% 0.041 260.031);
+	--group-slate-foreground: oklch(92.9% 0.013 255.508);
+	--group-gray: oklch(27.8% 0.033 256.848);
+	--group-gray-foreground: oklch(92.8% 0.006 264.531);
+	--group-zinc: oklch(27.4% 0.006 286.033);
+	--group-zinc-foreground: oklch(92% 0.004 286.32);
+	--group-stone: oklch(26.8% 0.007 34.298);
+	--group-stone-foreground: oklch(92.3% 0.003 48.717);
+}
+
+@theme inline {
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-scrim: var(--scrim);
+	--color-primary: var(--primary);
+	--color-primary-hover: var(--primary-hover);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-hover: var(--secondary-hover);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-brand: var(--brand);
+	--color-brand-foreground: var(--brand-foreground);
+	--color-warm: var(--warm);
+	--color-warm-foreground: var(--warm-foreground);
+	--color-marked: var(--marked);
+	--color-marked-foreground: var(--marked-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-fill: var(--destructive-fill);
+	--color-destructive-hover: var(--destructive-hover);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-success: var(--success);
+	--color-success-foreground: var(--success-foreground);
+	--color-warning: var(--warning);
+	--color-warning-foreground: var(--warning-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-control-edge: var(--control-edge);
+	--color-ring: var(--ring);
+	--color-focus-halo: var(--focus-halo);
+	--color-chart-1: var(--chart-1);
+	--color-chart-2: var(--chart-2);
+	--color-chart-3: var(--chart-3);
+	--color-chart-4: var(--chart-4);
+	--color-chart-5: var(--chart-5);
+	/* Overrides Tailwind's flat 2px so the step below `sm` tracks `--radius` like the rest of the scale. */
+	--radius-xs: calc(var(--radius) / 3);
+	--radius-sm: calc(var(--radius) / 2);
+	--radius-md: calc(var(--radius) - 0.125rem);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) + 0.25rem);
+	/* Tailwind's scale stops at `xs` (12px); counters, meta lines and shortcut hints need one step below it. */
+	--text-2xs: 0.6875rem;
+	--text-2xs--line-height: calc(1 / 0.6875);
+	/* Two depths, a sheet and what opens over it, and a hairline for a thumb. No other step exists. */
+	--shadow-*: initial;
+	--shadow-xs: 0 1px 2px rgb(0 0 0 / 0.05);
+	--shadow-sm: var(--paper);
+	--shadow-lg: var(--raised);
+	--color-sidebar: var(--sidebar);
+	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-primary: var(--sidebar-primary);
+	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+	--color-sidebar-accent: var(--sidebar-accent);
+	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+	--color-sidebar-border: var(--sidebar-border);
+	--color-sidebar-ring: var(--sidebar-ring);
+	--color-code: var(--code);
+	--color-code-header: var(--code-header);
+
+	--color-highlight: var(--highlight);
+	--color-highlight-foreground: var(--highlight-foreground);
+
+	--color-button-outline: var(--button-outline);
+	--color-button-outline-hover: var(--button-outline-hover);
+	--color-button-outline-edge: var(--button-outline-edge);
+	--color-button-ghost-hover: var(--button-ghost-hover);
+	--color-highlight-wash: var(--highlight-wash);
+	--color-badge-destructive: var(--badge-destructive);
+	--color-badge-success: var(--badge-success);
+	--color-badge-warning: var(--badge-warning);
+	--color-success-wash: var(--success-wash);
+	--color-success-pressed: var(--success-pressed);
+	--color-success-pressed-hover: var(--success-pressed-hover);
+	--color-destructive-pressed: var(--destructive-pressed);
+	--color-destructive-pressed-hover: var(--destructive-pressed-hover);
+
+	--color-group-red: var(--group-red);
+	--color-group-red-foreground: var(--group-red-foreground);
+	--color-group-orange: var(--group-orange);
+	--color-group-orange-foreground: var(--group-orange-foreground);
+	--color-group-amber: var(--group-amber);
+	--color-group-amber-foreground: var(--group-amber-foreground);
+	--color-group-yellow: var(--group-yellow);
+	--color-group-yellow-foreground: var(--group-yellow-foreground);
+	--color-group-lime: var(--group-lime);
+	--color-group-lime-foreground: var(--group-lime-foreground);
+	--color-group-green: var(--group-green);
+	--color-group-green-foreground: var(--group-green-foreground);
+	--color-group-emerald: var(--group-emerald);
+	--color-group-emerald-foreground: var(--group-emerald-foreground);
+	--color-group-teal: var(--group-teal);
+	--color-group-teal-foreground: var(--group-teal-foreground);
+	--color-group-cyan: var(--group-cyan);
+	--color-group-cyan-foreground: var(--group-cyan-foreground);
+	--color-group-sky: var(--group-sky);
+	--color-group-sky-foreground: var(--group-sky-foreground);
+	--color-group-blue: var(--group-blue);
+	--color-group-blue-foreground: var(--group-blue-foreground);
+	--color-group-indigo: var(--group-indigo);
+	--color-group-indigo-foreground: var(--group-indigo-foreground);
+	--color-group-violet: var(--group-violet);
+	--color-group-violet-foreground: var(--group-violet-foreground);
+	--color-group-purple: var(--group-purple);
+	--color-group-purple-foreground: var(--group-purple-foreground);
+	--color-group-fuchsia: var(--group-fuchsia);
+	--color-group-fuchsia-foreground: var(--group-fuchsia-foreground);
+	--color-group-pink: var(--group-pink);
+	--color-group-pink-foreground: var(--group-pink-foreground);
+	--color-group-rose: var(--group-rose);
+	--color-group-rose-foreground: var(--group-rose-foreground);
+	--color-group-slate: var(--group-slate);
+	--color-group-slate-foreground: var(--group-slate-foreground);
+	--color-group-gray: var(--group-gray);
+	--color-group-gray-foreground: var(--group-gray-foreground);
+	--color-group-zinc: var(--group-zinc);
+	--color-group-zinc-foreground: var(--group-zinc-foreground);
+	--color-group-stone: var(--group-stone);
+	--color-group-stone-foreground: var(--group-stone-foreground);
+}
+
+@utility type-display {
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	text-wrap: balance;
+}
+
+@layer base {
+	::selection {
+		background-color: var(--marked);
+		color: var(--marked-foreground);
+	}
+}

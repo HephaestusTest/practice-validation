@@ -1,0 +1,1042 @@
+---
+title: Personal-data map and erasure verification
+description: The authoritative map from personal-data stores to export, retention, and erasure controls.
+page_type: reference
+---
+
+This inventory maps each personal-data store to its removal control and executable evidence. Before a store or derived copy receives personal data, complete these steps:
+
+1. Add it here.
+2. Implement its export and erasure operations.
+3. Add focused behavioral tests.
+
+`PersonalDataMapArchTest` reads the migrated database schema.
+It fails the build if neither this map nor its own non-personal-data table list names a table.
+It also fails if a table on that list has a column that references a person.
+It finds such a column from foreign keys and from column names.
+That is a heuristic: it cannot see an ID inside a text key, such as the account ID in an `auth_rate_limit_bucket` key.
+
+`PersonalDataInventoryArchTest` fails if a source or test path cited below no longer exists.
+It requires one catalog owner for each store.
+Cite that owner in both the export and erasure columns of the implementation table.
+A mention elsewhere in prose does not count.
+
+Workspace purge applies storage limitation when a workspace loses its purpose. A verified
+person-erasure request follows the [instance-admin procedure](../person-data-requests).
+The implementation inventory below owns each store's exact selection, export and erasure citations.
+The frozen scope includes reviewed work where the person had any of these roles:
+
+- Author, merger, commenter or reviewer.
+- Assignee or requested reviewer.
+- Contributor of a linked commit.
+
+The scope also holds the person's GitHub or GitLab logins, display names and names on linked commits.
+Hephaestus uses them to find a stored text that still names the person.
+The download of the person's own export contains them too.
+The request holds the scope already at its preview, before anyone starts an erasure.
+A completed erasure or an expired preview clears it.
+
+Evidence copies use that same
+source scope, including when their primary author is another person. Results, problems and feedback, with
+their deliveries, are selected only when the person is the developer they are about or their recipient.
+
+Provider-owned source attribution is shared by scope selection and processing suppression:
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/ScmPersonSourceIdentityContributor.java`,
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/slack/SlackPersonSourceIdentityContributor.java`,
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/work/outline/OutlinePersonSourceIdentityContributor.java`
+and `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/submission/adapter/CapturedPersonSourceIdentityContributor.java`.
+Each guard checks the requesting workspace in SQL. Mirror sync cannot bypass a native-identity control.
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/work/registry/RegisteredSourceSuppressions.java`
+asks the owner of the item kind whom a source names, and then asks Accounts which of these people are restricted.
+
+A board names each account that sent a copy of it. A restriction of one of them, or an erasure while it runs, withholds the board and its reviews. After an erasure, the copies of the other accounts and their reviews show again.
+An item kind without an owner suppresses all of its sources.
+
+OAuth state records the account that started a connection. Older rows can have no account.
+Exports omit the nonce. Workspace removal and person erasure delete the row.
+A pending callback then expires.
+
+No instance admin downloads the person export of an access request. The admin delivers it to the person's own data exports, and only the person downloads it ([Answer an access or erasure request](../person-data-requests.mdx#answer-an-access-request)). The request stores no copy: each download reads the rows of the preview that the person's account still selects.
+
+The self-service account export is a separate, narrower operation. Self-service account deletion runs the same person erasure as soon as the deletion is saved, for the account and the identities linked to it.
+
+| Store / copy | Data and access path | Workspace removal | Person erasure | Residual retention and evidence |
+|---|---|---|---|---|
+| PostgreSQL account, identity and authentication rows — `account`, `account_feature`, `account_public_activity_hidden_by_default`, `account_export`, `identity`, `issued_jwt`, `consent_decision`, `auth_event`, `config_audit_event` | Sign-in identity, with the identifier that an OpenID Connect provider supplied. Self-service export. A ready self-service export expires at once when an erasure, an edit, a withdrawal or a retraction changes one of its sources (`person_row_sweep` rule `EXPORT_SOURCES_CHANGED`). It also expires when an erasure is admitted that froze feedback addressed to the owner, or a conversation receipt in the owner's conversations. It also expires when an admitted erasure selects a workspace where the owner has a conversation (#5668). It expires again when a stopped or running erasure's selection grows, for example on a resume that finds more of the person. Its sources are the account's conversation messages, and the feedback delivered to it with posted copies and responses. The personal goal and its Slack context grants are sources too. A save, an edit or a forget of the goal also expires it. A revocation or a deletion of a Slack context grant also expires it | The account stays. The configuration audit keeps the record of administrator actions. After a workspace purge, the configuration and authentication audits keep the workspace reference until the records expire. Deleting an MCP client grant clears its reference in the audit | Self-service: account purge as soon as the deletion is saved, with an hourly retry. Instance-admin person job: account purger after the other store steps. The purge clears `account.restore_notice_dismissed_at`, the time of the restore whose notice the person dismissed | Authentication history expires in rolling partitions. The erasure removes the references to the account, the IP address, the user agent and the details from it. Settings-change history detaches actor references and expires. In a record about the person's role, or about whether their activity counts as automation, `ERASED` replaces their ID. A request that was already running can store a sign-in event or a settings change after the erasure. The hourly sweep then removes the same data from it. It does this also in a late record about the person's role. Exports expire. [Data retention](../data-retention.mdx) gives the periods. `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/auth/AccountHardDeleteSweeperIntegrationTest.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/auth/export/AccountExportRetentionIntegrationTest.java`. |
+| PostgreSQL personal goal — `personal_goal` | The goal belongs to the account. It names the one workspace whose private answers can use it. When the owner asks a question in the app there, the AI model of the answer receives the words. The answer's source record in `text_source` holds the goal ID and not the words. The owner can include the words and the workspace in their own export. Staff previews, staff exports and erasure receipts omit the goal | Workspace removal leaves the account row. No other workspace then uses the goal, until the owner saves it for one | Account purge deletes the row through `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/memory/PersonalGoalErasureAdapter.java`. Forget clears the words and withdraws ready exports for the account | `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/memory/PersonalGoalIntegrationTest.java`. Forget withdraws exports: `PersonalGoalIntegrationTest.shouldExpireOnlyTheOwnersReadyExportWhenTheGoalIsForgotten`. |
+| PostgreSQL mentor check-ins — `mentor_check_in` | Each row holds a check-in that a person saved in an earlier version. It holds the day, the local time, the time zone, the state and the revision. It also holds the ID of the goal that the check-in follows up, if any. The row belongs to the account and has no workspace. Row-level security limits each transaction to the rows of the account that it binds | Not affected: the rows have no workspace | Person erasure deletes the person's check-ins through `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorCheckInPersonDataCatalog.java`. A goal Forget deletes the check-ins about the goal | None. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/MentorCheckInStoreIntegrationTest.java` |
+| PostgreSQL mentor contact settings — `mentor_contact_settings` | One row per account holds the person's own contact controls for the mentor. They say how often it may start a notification, where it starts a contact, and whether the person paused it. It also holds the revision. An empty setting follows the default. The row belongs to the account and has no workspace. Row-level security limits each transaction to the row of the account that it binds | Not affected: the row has no workspace | Person erasure deletes the person's row through `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorContactSettingsPersonDataCatalog.java` | None. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/contact/MentorContactSettingsStoreIntegrationTest.java` |
+| PostgreSQL Mentoring Plans — `mentoring_plan_person`, with `mentoring_plan` and `mentoring_plan_version` | A row of `mentoring_plan_person` names one account beside a plan, with the time of the naming. The account is one of the people whom the plan is for, the person to ask about it, or the admin who published it last. Only admins of the workspace see who a plan is for and who published it. There is one exception: the export of a person's data has the person's own rows, also those of a draft. The people who see a plan also see the name of the person to ask. The plan and its versions hold the text that the admins wrote, and no account | Workspace purge deletes the plans, their versions and these rows | Person erasure deletes the person's rows in every workspace. When a person leaves a workspace, the database deletes them from the audience and as the person to ask. The row of the last publisher stays until the erasure of the person | The rows go with their plan, when an admin takes a name away, or when the person to ask takes their own name off. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/plan/MentoringPlanRoutesIntegrationTest.java` |
+| PostgreSQL own changes to a Mentoring Plan — `mentoring_plan_person_milestone` | One row for one account and one milestone of a plan. It says how many days later the person wants the milestone, if they left it out, and when they marked it as done. The row has the key of the milestone, not its name. Only the person reads it, in the app and in their own export. A rule of the database refuses every other account. No page and no route for admins shows a change or a number of changes | Workspace purge deletes the plans and these rows with them | Person erasure deletes the person's rows in every workspace. When a person leaves a workspace, the rows stay stored, and the export still has them. They count again when the person comes back and sees the plan. A plan for named people needs an admin who names the person again | The person takes a change back, or an admin deletes the plan. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/plan/MentoringPlanRoutesIntegrationTest.java` |
+| PostgreSQL sign-in rate limits — `auth_rate_limit_bucket` | The remaining request allowance of each rate-limited endpoint. A bucket key holds the account ID after sign-in, or the client IP address before sign-in. Person export lists the keys of the person's account and their expiry times, not the bucket state | Account-global rows remain | Person erasure deletes the buckets of the person's account. IP address buckets and the buckets of other accounts remain | The hourly sweep in `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/ratelimit/AuthRateLimitBucketSweeper.java` deletes expired buckets. `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/AccountErasureIntegrationTest.java` |
+| PostgreSQL recovery facts — `privacy_journal` | Identifiers needed to reapply erasures and grant endings after a restore. The person export includes the ID, kind and time of each fact that names the person. After a research mapping is erased, the person export omits its release association. This holds for a new preview, and for each download of a delivered preview, because a download reads the release association when it runs. The operator documents the legal basis for keeping these references with the basis for the protected backups | The instance keeps recovery facts after workspace removal | The instance keeps the references needed to reapply the erasure. A research receipt retains its links from subjects to released row keys for recovery. The recovery log carries the entry ID, kind, recording time and validated internal target IDs in `privacy.journal.target.ids`. It also carries the current value of each ID sequence that a fact can name in `privacy.journal.id.marks`. Restrict access and keep the log while the oldest backup can restore removed data. It contains no provider identity fields or research subject links | Pruning removes facts before the oldest retained recovery point. An unknown or stale point keeps the facts and triggers an alert. With backups explicitly off, the journal uses age alone. [Configure retention](../upgrade-notes/privacy-journal.mdx). `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/PrivacyJournalIntegrationTest.java`. |
+| S3 privacy journal objects | The same recovery references as the instance database, copied to the configured journal bucket. The operator documents the legal basis with the protected backups | The bucket keeps recovery facts after workspace removal | Object retention preserves the facts needed to reapply erasures | Keep objects for at least the lifetime of the oldest backup. [Configure the journal bucket](../backup-restore#keep-the-privacy-journal-outside-the-database). |
+| PostgreSQL product feedback — `product_feedback` | Report kind, message, page route, Hephaestus release, account and workspace references, submission times, and resolution. Person export includes those fields | Purge contributors remove product feedback sent from the workspace | Account purge removes account-owned rows through `server/application/src/main/java/de/tum/cit/aet/hephaestus/operations/productfeedback/FeedbackAccountErasureAdapter.java` | No independent time-based expiry. Workspace removal: `WorkspacePurgeIntegrationTest.purgeRemovesProductFeedbackFromTheWorkspace`. Account erasure: `AccountHardDeleteSweeperIntegrationTest.shouldEraseProductSubmissionsWhenAccountIsPurged`. |
+| PostgreSQL product feedback filing — `product_feedback_filing` | Report draft, the issue title and text as filed, route, frozen destination, attempts, usage, and follow-up cursors. The links to its issues are in the outbox. Person export includes the report, route, issue links, and saved issue title and text | Removed with the source report, after the outbox actions of its issues become removals | Account and person erasure remove the report-owned row, after the outbox actions of its issues become removals | No independent age expiry. GitHub cleanup is asynchronous. See [Product feedback](../product-feedback.mdx#handle-erasure). |
+| PostgreSQL product feedback choices — `product_feedback_consent` | Append-only account choices and withdrawals with notice version and time. Person export includes the account’s events | Account-global events remain | Account and person erasure remove the account’s events | A withdrawal changes the current choice without rewriting earlier events. No independent age expiry. |
+| PostgreSQL erasure reply deletes — `person_data_reply_deletion` | The Slack replies that a person's erasure deletes, with each delete's outcome. A reply is named by its Hephaestus workspace and its locator: the Slack workspace, DM channel and message ids, and the question's entry id. No words and no account | Not deleted by a workspace removal, so the erasure can still list a reply that it could not delete | Created when the erasure first runs, and deleted when the request completes | Lives as long as its erasure request runs |
+| PostgreSQL erasure removals — `person_data_external_removal` | The mentor's own Slack posts that a person's erasure removes, with how each removal ended. A post is named by its Hephaestus workspace, its effect id and its locator: the Slack workspace, channel and message ids. No words and no account | Not deleted by a workspace removal, so the erasure can still list a post whose removal did not confirm | Created when the erasure reaches the mentor's effects, and deleted when the request completes | Lives as long as its erasure request runs |
+| PostgreSQL product feedback destinations — `product_feedback_destination` | Instance-wide repository, installation, model, limit, and pause configuration | Instance configuration remains | No reporter-owned row. Administrator attribution follows the configuration audit erasure policy | Retained as instance configuration. The private repository cannot be removed while a public issue can still move there. |
+| PostgreSQL GitHub App installations — `github_installation` | Each installation of the GitHub App that waits for a decision, got one, or has or had a workspace. The record has the native id and kind of the GitHub account, and the decision of an instance admin. By the native id, a new installation on the account finds the workspace of the account. A record that waited also has the login. Person export lists the installations of the person's own GitHub account, adopted or not, and the decisions that the person made | Workspace purge clears the workspace reference, and for a personal account also the login and the native id. The installation keeps its state | Erasure removes an installation of the person's own GitHub account that got no workspace, and refuses a new record for that account. For one that got a workspace, it clears the login and the native id. It clears the reference to an admin who decided | After a workspace purge or the person's erasure, an adopted installation of a personal account keeps no login and no native id. It keeps its installation id, account kind, status and times, which stop a replayed installation event from creating another workspace. An organization's record keeps its login and native id. A personal account's record keeps them until its workspace is purged or its person is erased. An uninstall removes an installation that got no workspace. `server/application/src/test/java/de/tum/cit/aet/hephaestus/connections/provider/github/installation/GitHubInstallationAdoptionIntegrationTest.java` |
+| PostgreSQL contributor profiles — `user` | Mirrored contributor identity. Self-service export plus person export | Instance-global rows remain | Instance-admin person contributor anonymizes the exact provider profile. Self-service account deletion anonymizes the profiles of the identities linked to the account. After the erasure, the database keeps the profile anonymized. A later GitHub or GitLab sync cannot store it again. The anonymized row holds the provider instance, the provider user ID and the account type. A row from before the erasure also keeps the creation date and the last update date of the provider account (`created_at`, `updated_at`), if the provider sent them. The sync also creates such a row when a later item names an erased person, whom the mirror never held, as its author. The database needs the row to keep the text of that item out. It cannot store the person's organization, team or repository membership either | No independent time-based expiry. The operator's [record of processing](./record-of-processing.mdx) defines the operator responsibility. Personal settings, such as the AI choice and feedback delivery, are columns of `account`. |
+| PostgreSQL SCM mirror — `organization`, `organization_membership`, `team`, `team_membership`, `team_repository_permission`, `repository`, `repository_collaborator`, `pull_request`, `pull_request_requested_reviewers`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue`, `issue_assignee`, `issue_comment`, `milestone`, `git_commit`, `commit_contributor`, `commit_file_change` | GitHub/GitLab profiles and authored work. Source-provider export plus person export | Repository removal erases a source repository once no workspace monitors or keeps it. A stopped GitLab project stays kept until **Remove synced work**. Connection removal and workspace purge erase the active mirror, including kept projects | Exact provider instance and native user matching. Authored content is cleared and shared actor roles are detached separately. After the erasure, a refresh cannot link the person again as assignee, requested reviewer, merger or thread resolver. Commit processing cannot store them again as a commit's author, committer or contributor. The control columns `authored_text_erased`, `author_erased` and `committer_erased` of `git_commit` name no person, but they say that an erasure removed the message, the author or the committer of that commit. The row keeps the commit's `sha`, so a person who can read the repository at the provider can find who that was. The erasure sets the marks, and they never clear. While the row exists, a later write cannot store the message, the file list, the author or the committer again. The marks go with the row: a repository that is removed and added again gets its commits without marks. An email without a link leaves the commits when the provider names the erased account beside it. The control column `authored_text_erased` of `issue`, `milestone`, `issue_comment`, `pull_request_review` and `pull_request_review_comment` holds no personal data. The erasure sets it with the redaction, and it never clears. A refresh then cannot write the item's text, URL or author again, whatever author it names. When a person is erased, each of their GitLab reviews gets a new ID that derives from no one, and counts as no one's review. The upgrade replaces old derived review IDs and removes retained inputs that contain them | `server/application/src/test/java/de/tum/cit/aet/hephaestus/workspaces/ScmWorkspaceErasureIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonGitLabReviewIdIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ItemTextStaysErasedIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/scm/domain/commit/CommitsStayErasedIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/scm/domain/commit/CommitErasureIntegrationTest.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ItemTextErasureParityDatabaseTest.java`. [Data retention](../data-retention.mdx#work-and-repositories-deleted-in-github-or-gitlab) says what happens when work is deleted in GitHub or GitLab, and gives the limits. |
+| PostgreSQL repository readers — `resource_reader` | The provider and its user ID of each person who can read a monitored private repository, from the workspace's last complete listing. On GitLab, this includes the members of a group that was invited to the project, also if they are not in the workspace. No login, name or email. Instance-admin person export, matched on the provider and the native ID | Removing the monitor, disconnection and workspace purge delete the rows with their monitor | Erasure deletes the rows of the person's provider identities. A listing takes the person-data fence and never stores a person whom erasure removed | A removal on GitHub deletes the person's rows when the sync or a webhook records it. On GitLab, the next complete listing also deletes the rows of a person who left an invited group. A listing that stops on GitHub, or that a later answer ends, deletes every row of the monitor. `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/workspace/RepositoryReadersListingIntegrationTest.java`. |
+| PostgreSQL commit link corrections — `commit_identity_change` | The column, row ID, old and new user IDs, outcome, and time of each changed commit link. Person export includes the rows that name the person | Rows remain after repository or workspace removal | Erasure deletes the rows that name the person | The server deletes a row after 90 days. `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/scm/domain/commit/identity/CommitIdentityResolutionIntegrationTest.java`. |
+| PostgreSQL Slack mirror — `slack_message`, `slack_thread`, `slack_monitored_channel`, `slack_participant_consent`, `slack_channel_consent_event` | Messages, identities and attribution. Person export | Workspace purge deletes all five. After a removal of the Slack app, they stay for 7 days and nothing uses them. Then they go as on a disconnect. Disconnect keeps the channel consent history and each person's choice about their channel messages | Slack opt-out and instance-admin person contributors | `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/slack/retention/SlackRetentionErasureIntegrationTest.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/slack/interactivity/SlackAppHomeOptOutErasureIntegrationTest.java`. A message deleted in Slack is tombstoned by its event or, when the event is lost, by the nightly Slack sync: `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/slack/sync/SlackHistoryReconcilerIntegrationTest.java`. [Data retention](../data-retention.mdx#messages-deleted-or-edited-in-slack) gives the limits. |
+| PostgreSQL Slack personal context grants — `slack_personal_context_grant` | A person's grant to use their personal context in the direct messages of one Slack app: account, Slack identity, terms version and times. Account export and person export | Disconnect, a removal of the Slack app and workspace purge delete it at once. Leaving the workspace, unlinking Slack and recovery after a restore revoke it | Account purge and instance-admin person erasure delete it | `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/slack/preferences/SlackPersonalContextGrantIntegrationTest.java` |
+| PostgreSQL Outline mirror — `outline_document`, `outline_collection` | Documents and attribution. Person export | Collection removal, disconnect and workspace purge | Instance-admin person contributors take the person off each document as creator, editor and collaborator. A document is the team's work, so its title, slug and body stay readable to the team and to Hephaestus. After an erasure, the sync writes back no creator, editor or collaborator under its restriction. The same team ID and user ID are one person at each Outline address of the instance ([Outline at more than one address](#outline-at-more-than-one-address)) | `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/outline/lifecycle/OutlinePurgeContributorIntegrationTest.java`. |
+| PostgreSQL conversations — `conversation`, `conversation_entry`, `conversation_turn` | One main conversation for each account in each workspace (`conversation.account_id`), with its threads, messages, votes and turn usage. A question from Slack records if its message had a file (`conversation_turn.with_file`), but not the file. Self-service export of the account's own conversations (`ConversationExportAdapter`, GDPR Art. 15(1)). It holds the messages and the replies, without redacted ones. While another person's erasure is in progress, the export leaves out each message that a remaining step of that erasure will redact (#5622, #5668). Those are a reply that showed or claimed feedback that the erasure froze, and a reply derived from one. They also include a reply after a copying tool result in a workspace that the erasure selected. So is a reply of a turn that received a frozen Outline source in its context. So is a reply of an attempt that opened a file with a frozen Outline document. Tool results stay out of it. Other people's data enters a conversation through them (Art. 15(4)). Person export of the account's own conversations, without tool results and summaries. Both exports keep each message's own text and omit quotes from the sources that the answer links to. The export also has the Hephaestus messages in other conversations that showed feedback about the person | Workspace purge deletes them. An edit in a Slack direct message records the workspace, account, message ID and first revision to keep in the privacy journal. [Recovery](../erasure-recovery) erases earlier revisions and expires exports that hold them. Slack disconnect erases every message written in Slack and the copies of its words. It stops running Slack turns and clears the Slack DM identity of each conversation. The DM recorded on each question stays, so that an erasure can still name Hephaestus's reply. An Outline document can be tombstoned, its collection removed, or Outline disconnected. Each erases every answer of a turn that opened the file that held the document. It also erases what derives from those answers. An answer that read only a result or feedback file of the document keeps the conversation retention | Deletes the account's own conversations. Redacts Hephaestus messages in other people's conversations that showed feedback about the person, and each answer that read one (`ConversationFeedbackCopyPersonDataStore`). Redacts every answer of a turn that claimed such feedback, also when its receipt says that no answer showed it (`ExternalFeedbackPersonDataStore`). Before erasure starts, removes physical conversation sandbox copies in the selected workspaces. A missing runtime owner or failed deletion prevents acknowledgement. As the last store step, redacts what each turn stored that could read work of the person, as `text_source` records it. For a turn without a complete record, redacts copying tool results and the answers after them (`ConversationToolResultCopyPersonDataStore`). For Outline, it selects each attempt that opened the file that held one of the person's documents. The answers that read that attempt go with it, also redacted ones. A turn from before Hephaestus recorded the documents it read names only the origin and team it could read. The person's Outline identities select it, also after the document was deleted in Outline. Such a turn is selected in every workspace that connects the same Outline origin and team, also where the person has no document. After the erasure request, Hephaestus refuses a write for the account with `PERSON_ERASED`, and a turn that ends stores nothing | Each entry is erased in the two weeks before it is 400 days old (`HEPHAESTUS_FEEDBACK_RETENTION`, the window that feedback and results share). A tool result that can copy another source goes earlier, with the Slack retention of the workspace. Answers that repeat a channel message keep the conversation retention. Slack disconnection erases all of them: `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/conversation/ConversationRetentionIntegrationTest.java`. Account absorption moves the conversations to the claiming account and merges two main conversations of one workspace |
+| PostgreSQL practice versions — `practice_version` | Each saved version of a workspace's practice definition, and the account that saved it. Person export lists the versions that the person saved | Workspace purge removes the workspace's practices and their versions | Person erasure clears the author reference. The practice definition remains, because the workspace and its reviews still use it | `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/AccountErasureIntegrationTest.java` |
+| PostgreSQL publications of practice versions — `practice_version_publication` | For each published practice version, the account that published it, the time and the channel. The row also has the answer about the expectation, its written reason, and if the version was tested. Person export lists the publications of the person | Workspace purge removes them with the practices | Person erasure clears the account reference. The answer and its written reason remain until the version or the workspace is deleted, because the workspace's results depend on them. This is a deliberate exception: an erasure redacts the other reasons that an admin writes | `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/AccountErasureIntegrationTest.java` |
+| PostgreSQL practice proof — `result`, `problem`, `problem_lineage`, `result_mark`, `feedback`, `text_source`, `feedback_copied_identity`, `feedback_copy`, `comment_placement`, `feedback_copy_location`, `feedback_thread_resolution`, `thread_message`, `feedback_decision`, `feedback_response`, `card_command` | Results, guidance, responses, the commands that the person confirmed on the card of their feedback in an earlier release, and actual copy receipts. A copy that edits an earlier comment keeps the reference and address of that comment from the start of its write. Restore can keep a provisional reference to a provider copy until Hephaestus confirms its edit. The reference holds no text from the earlier copy. Self-service export of the feedback delivered to the account, with its posted copies (`FeedbackExportAdapter`). A copy posted in a conversation keeps no words. Hephaestus's feedback history and the self-service export read them from the answer (`conversation_entry`). So a redaction of the answer erases them from those later reads. It also expires a ready self-service export that holds them. The database refuses the words in such a copy. A copy that the 1.0 upgrade brought from 0.x has no answer any more. It keeps its own words, and the feedback history, the self-service export and the person export show them. It holds only states that the developer may learn of. It also holds every response the account gave. Withdrawn feedback keeps its dates and drops its text. Another person's erasure can freeze a feedback and stop before it completes. Until it completes, the export keeps that feedback's dates and the account's responses, and marks it `erasurePending`. It leaves out the feedback's text and pieces: they derive from that person's data, so the account's copy must not carry them (GDPR Art. 15(4), #5622). A posted conversation piece keeps its place and date but leaves out its words while a remaining erasure step will redact its answer (#5668). Person export of the rest | Workspace purge deletes scoped records through their owners | Erasure removes affected feedback and source-person proof before membership. It removes every version of an affected feedback, because a withdrawal of one version hides the later ones. The person export names a version that holds nothing of the person by its keys alone. A delete of feedback keeps where each posted copy still is outside Hephaestus (`feedback_copy_location`). The row names the developer or a person whose words the copy can hold, and holds no text of the feedback. That person's erasure lists the place, and deletes the row after the copy is resolved | Feedback is erased 400 days after its delivery, or after its creation when it was never delivered (`HEPHAESTUS_FEEDBACK_RETENTION`, the conversation window). All versions of an edited feedback go together, counted from the newest (ADR 0184). Its basis, copies, thread resolutions, decisions, responses and card commands go with it. The place of a posted copy stays for one more period of the same length, counted from the delete (`server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/FeedbackCopyLocationIntegrationTest.java`). The resolution store exports the decision and the thread message together. A delete of the decision deletes its message. A thread resolution written with a person's own provider account, as a personal access token does, keeps the resolution and drops that account. A result is erased 400 days after it was recorded, once no retained feedback cites it and no running review reads it. Its problems, problem lineage, marks and memberships in the report of a repository review go with it. The report of a repository review keeps its aggregate counts. Feedback with a copy whose post started and never confirmed stays until that copy's cleanup receipt. An edit that names the comment it changes does not hold it. Feedback with a send or a thread change that has not ended stays until it ended. Both hold every version of it. A conversation copy that a receipt settled no longer holds it. A claim that no receipt settled still fails closed. A server job at 03:00 every day: `server/application/src/test/java/de/tum/cit/aet/hephaestus/reviews/result/FeedbackRetentionIntegrationTest.java`. Evidence-copy cleanup follows [Copied evidence and secondary subjects](#copied-evidence-and-secondary-subjects) |
+| PostgreSQL work-copy generations — `work_copy_generation` | The last generation for a developer's copy on the work. A person-data export shows the workspace, the hashed lane and its last generation | Workspace purge deletes the workspace's generations | Person erasure and account purge delete the account's generations. Account absorption transfers its lanes and floors to the verified account | The generation remains while the workspace and account exist. It prevents reuse after Hephaestus removes an old feedback record |
+| PostgreSQL review feedback — `review_feedback` | What Hephaestus did after a review, for the work, for one person or for a board. The state says that feedback is still to come, that feedback was stored, or that there is none. A reason code says why there is none. It holds no text. Only a person's row names an account. Person export of the person's own rows: the workspace, the review, the state, the reason code and the date | Workspace purge deletes the rows with their reviews | Person erasure and account purge delete the account's rows. Account absorption joins two rows of one review and transfers the rest to the verified account | A person's row is erased 400 days after its last change, once the person's feedback of that review is gone (`HEPHAESTUS_FEEDBACK_RETENTION`). The row of the work and the row of a board name nobody and go with their review. A server job at 03:00 every day: `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/feedback/ReviewFeedbackIntegrationTest.java` |
+| PostgreSQL host pairing requests — `host_pairing` | A host's pairing request holds a code hash, a code challenge, a client kind and the host's device label. An approved request also holds the approving account (ADR 0175). The session that a redeemed request opens is a client session (`client_session`, below). | A pairing request ends at redemption, at refusal, or after 5 minutes. | Person erasure deletes the person's approved requests through `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/host/adapter/HostPairingPersonDataCatalog.java`. A person-data request lists them without the code hash and the code challenge. | Signing out everywhere and a block refuse the account's approved requests. `server/application/src/test/java/de/tum/cit/aet/hephaestus/workspaces/host/HostSessionStoreIntegrationTest.java` |
+| PostgreSQL support shares — `support_share`, `support_share_received` | One turn of a conversation that its person shared with one instance admin. No code adds a share, and nobody can open one. The row holds the person, the recipient, the workspace and the turn. It also holds the digest of the shared messages, the times, the read count and the last read. No text | The share keeps the record of who received it until it is deleted | Person-data erasure deletes the person's shares and the shares addressed to them. An export of the person shows their own shares, and only the id and the times of a share addressed to them | A share ended after 7 days, or when the person revoked it. An hourly job deletes it 90 days after it ended. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/conversation/support/SupportShareRetentionSweeperIntegrationTest.java` |
+| PostgreSQL boards sent for a review — `captured_work`, `captured_version`, `board_feedback`, `board_feedback_source` | A board is one `captured_work` row for each workspace and random key, with no account. For each sent copy of a board (ADR 0165): the sender's account, its title, the captured content, its digest, and the send time. A field says if the copy holds the whole page or a part of it. The content can hold notes that other people wrote on a shared board. The capture leaves out the authors of the notes. The feedback on a board and the observations behind it name no person | Workspace purge deletes the rows of the workspace. A soft purge does the same through `person_row_sweep` | A copy belongs to its sender. Person export holds each version's title and content, and the observations of its reviews. Person erasure deletes every version that the person sent. The sender can delete the copies of a board at any time while the page keeps its key, also after they left the workspace. After a fresh start, the copies under the earlier key end only by expiry or erasure. The upgrade that removes team projects deletes earlier boards, with their reviews, observations and feedback. Practices stay. Finished data exports of affected members expire. These members can request a new export. A version expires 90 days after it was sent. An hourly job deletes it with its content, and the board with its last version. An hourly job then deletes the results of the reviews that read it, with the feedback that rests on them. The debug transcript of a run can hold text of the board. It stays on the server disk for up to 24 hours after the run. A delete does not end it earlier. Every current member of the workspace can read the feedback and the observations in the plugin on the board. Staff pages show the status, the cost and the day of a board review, and no title or content | `item` keeps a row with a number and a kind, which holds no personal data. `server/application/src/test/java/de/tum/cit/aet/hephaestus/work/submission/adapter/CapturedWorkExpirySweeperIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/reviews/host/HostBoardReviewControllerIntegrationTest.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/auth/export/AccountContentExportIntegrationTest.java` |
+| PostgreSQL operation history — `connection_audit`, `connection_activity`, `sync_job`, `item`, `item_event`, `review_occasion`, `review_batch`, `review_schedule` | Source events, actor/requester attribution and operation history | Workspace purge deletes these rows. Disconnect keeps the connection history and the sync runs | Audit actors become null without changing recorded actions. Provider restrictions survive erasure | [Data retention](../data-retention.mdx) gives the 365-day period of the actor and reason of connection audit rows, and the period of unreferenced terminal item events |
+| PostgreSQL retained occasion evidence — `item_event.evidence` | A pull request or submitted review occasion's title, description, review words, branch and state, as stored when the occasion was recorded. The provider identities and logins of its author, assignees, merger and reviewer, as stored then. At most 1 MiB for each occasion. The personal export lists the occasion without these words | Workspace purge deletes the occasion and its evidence. SCM mirror erasure or removal of the source item clears the evidence and keeps the occasion | Erasure of any person the evidence copied removes the whole evidence, also when that person was not the actor | Expires at the item event retention horizon after it was recorded ([Data retention](../data-retention.mdx)), also while a review references the occasion. No later decision or retry extends it. The same deadline bounds writer inputs and raw session copies. Physical removal follows the existing sweep and runtime leases |
+| PostgreSQL instance-administration records — `operator_statement`, `instance_llm_settings` | The stable account reference of the administrator who changed the instance LLM policy. `operator_statement.name` can name a real person who runs the server. `support_resources` is the admin's text about where people find help, and it can name people. Every signed-in person reads both. The fixed Slack reply about self-harm includes the instance support text. Slack guests and non-members can receive it | Instance-scoped. Workspace purge does not reach them | Account purge detaches settings actor references. An erasure does not change `operator_statement`. An instance admin changes or clears its texts. | The upgrade drops old settings display-login attribution without backfill. Settings and change times remain. `server/application/src/main/java/de/tum/cit/aet/hephaestus/aimodels/catalog/LlmSettingsAccountErasureAdapter.java`. |
+| PostgreSQL silent mode — `silent_mode` | The stable account reference of the administrator who changed silent mode last, their reason and the time. Person export includes the row | Instance-scoped. Workspace purge does not reach it | Person and account erasure clear the account reference and the reason. | The state and its time remain. `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/adapter/SilentModePersonDataCatalog.java`. |
+| PostgreSQL workspace support resources — `workspace.support_resources` | A workspace admin's text about where its members find help. It can name people. The configuration audit holds only whether a text is set and its digest, never the text | Workspace purge clears the text. The workspace row stays | No person-owned row. Admin attribution follows the configuration audit | `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/WorkspaceLifecycleService.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/workspaces/OperatorStatementReadIntegrationTest.java`. |
+| PostgreSQL runtime — `review_job`, script execution, capture receipts and diagnostics | Temporary inputs, output and provenance | Workspace purge erases the recorded files of captured work and starts evidence cleanup on each server before parent deletion | Erasure removes all source-person dependencies, including another developer’s review | [Data retention](../data-retention.mdx) gives the payload and job periods. Product reviews and results do not depend on retained jobs |
+| PostgreSQL saved cases — `calibration_capture`, `calibration_file` | One version of the work, with words from its authors and the people in its discussion. The admin who saved it can read the case and edit its note. Other admins cannot open it. Each trial of the case names it. | Workspace purge deletes the capture and its files | Erasure of the owner, a person in the capture or a contributor to the captured repository tree deletes the case. Only the owner can export its details and note. The export excludes the files’ contents. | [Data retention](../data-retention.mdx) gives the trial period and the conditions that end a case earlier |
+| PostgreSQL transient composition — `review_composition_basis`, `review_attempt_input`, `person_evidence_copy` and `composer_transcript_part` (its `answer` column) | Original bounded inputs and the model answers of a running composition. For an open review, the recorded files of the captured work. The receipt of each copy. A basis keeps the files in `payload`. At seal, `payload` keeps cited repository text and its proof and drops the remaining checkout bytes. `copies` names the receipts of the captures that the files also hold. `tools` keeps the arguments and outcome of each composer tool call. A tool call's arguments are the words that the model drafted about the reviewed work. Person export lists a basis without its `payload`, `copies` or `tools` | Purge erases the receipts and deletes the recorded files in its transaction | Erasure follows every copied person, not only the result developer. It erases the receipts and deletes the jobs' recorded files and composition transcripts at once. Person export has no transcript rows | [Data retention](../data-retention.mdx) gives what removes receipts. It also gives when the recorded files go. Model answers live only while their attempt runs. A trigger clears an answer when its claim leaves its lease |
+| PostgreSQL review steps — `review_step` | The steps of a review's program: name, kind, status, times and digests. `content` holds the key of a loop, such as a file path, the output and the error. An output can quote the reviewed work and its people. The server masks credentials in an error | The steps go with the review job | Erasure follows every person whom the copy of the work names, also after the review ended. It deletes all steps of these jobs. Person export lists the jobs without the contents | [Data retention](../data-retention.mdx) gives the times. Without a complete receipt of the copy, the contents go when the job ends |
+| PostgreSQL product reviews — `review`, `review_practice`, `review_item`, `review_item_copied_identity` | Pinned versions, method, per-item proof membership and aggregate report. Each person whose words a capture copied has a `review_item_copied_identity` row with that person's exact provider identity. A person whom the capture names, for example as the merger, an assignee or a committer, can have such a row too. `only_named` marks that row. If the capture copied words of that person too, one row without the mark stands for both. A row from before this column has no mark. `made_change` tells if the person made the change of the pull request, as an author, a committer or a co-author of a commit. It counts the commits in the captured range, and the commits that were stored for the pull request at the time of the capture. If the capture was not allowed to read the change, it is false for all of them. If the change could not be fetched, it can still be true. It is empty in a row from before this column, and in a later row whose copy comes from such a row. Person erasure and export find these rows by that identity. The people who made the change are those whom `made_change` marks or a stored commit names. When one of them later chooses **No AI**, a result that could read the change closes to AI processing. An account block closes such a result to people too. The later choice or block of another copied person does not close another developer's result. An objection to that use is handled as an erasure request. The [source check of the work](/contributor/practice-review-pipeline#read-a-stored-result) is separate. A trial's report holds what its practice found, with quotes from the work it read | Workspace purge uses the report owner | Person erasure removes personal proof and affected membership, including developerless file proof, and the person's copied identities. A result about another developer goes when its own copied identities name the person. When all these rows have the `only_named` mark, the result stays. It still goes if its text or a problem holds one of the names in the frozen scope. In earlier releases, a later review of the same work read the earlier result and took over its people. Those records keep them. Feedback goes when one of its results goes, or when its own `feedback_copied_identity` rows name the person. The `only_named` mark has the same effect there. A record that takes its people from an incomplete receipt never has the mark. A result or feedback without a complete copy record goes the same way, at any age: its rows name everyone whose words it may hold. A person export names a result or feedback of another developer by its keys alone, whatever its copy record names. Some results that are not of migrated history have no rows, or rows that do not tell who made the change. Such a result also goes when the person is an author or a co-author of a stored commit of its pull request. It stays if it could not read the change. A result of migrated history goes when its review job copied the person. An instance-only Outline erasure that completed before 1.0.0-rc.20 left some of them, with their items and results. Until an administrator erases that person again, a research dataset can hold such a result's outcome, severity and dates. [An erasure from before 1.0.0-rc.20 left Outline rows](../person-data-requests#an-erasure-from-before-100-rc20-left-outline-rows) gives the steps. Another result of migrated history has no copy record. In each workspace where the person was active, the erasure clears the text of that result and of its problems and marks. The result keeps its practice, item (including its kind and file path), developer, outcome, severity and dates (`migrated_result_text`). The erasure also removes the feedback of migrated history in those workspaces, with its copies. It clears the report of each trial that read the person's work or evidence copied from it | [Data retention](../data-retention.mdx) gives the period of raw scan proof and of trials. Aggregate reports remain without quotes or personal identity and identify expired proof |
+| PostgreSQL `agent_run` | The account and its generation for a personal answer, the run state, subject, lease and times. The person export gives the kind, state and times | A run for a personal answer has no workspace | End open runs, settle their calls at the cost bound, detach the calls and delete the runs | Until the owner retires the run or person erasure deletes it. See [Agent runs](/contributor/agent-runs). |
+| PostgreSQL `llm_usage_event` | Token/cost accounting of each model call, with its start and end time, workspace, opaque source identifier, run, review step and practice. First failure kind, optional HTTP status and recording time. No provider response body. Product feedback drafts link to an instance-level run and have no workspace. Report erasure deletes the run, detaches its source identifier and preserves the accounting. A personal conversation call has no workspace and names the paying account (`payer_account_id`). Person erasure clears it and detaches the source and run, and the cost stays in the personal purse. Monthly workspace/admin reports | Retained for accounting until its retention sweep. A deleted run leaves the row without its run | Person contributors detach the selected job or conversation and the review step. The accounting facts stay | [Data retention](../data-retention.mdx) gives the window and its operator control. `server/application/src/test/java/de/tum/cit/aet/hephaestus/aimodels/usage/LlmUsageRetentionIntegrationTest.java` proves the cutoff across workspaces. `server/application/src/test/java/de/tum/cit/aet/hephaestus/aimodels/usage/LlmUsageRetentionSweeperTest.java` verifies job outcomes. |
+| PostgreSQL account passkeys — `passkey_credential`, `passkey_challenge`, `passkey_recovery_code` | Account-bound public credentials, browser-session challenges, and recovery-code hashes. Self-service export includes names, dates, and the personal protection choice, not credential blobs or recovery codes | Account-global rows remain | Account purge removes all three through `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/webauthn/PasskeyErasureAdapter.java` | Challenges expire after five minutes and are removed on use or later challenge creation. Recovery invalidates all previous credentials and codes. `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/auth/webauthn/PasskeyLifecycleIntegrationTest.java`. |
+| PostgreSQL installed-client sessions — `client_session`, `client_sign_in_handoff` | The installed clients that are signed in: the browser extension, MCP clients and editors such as the Figma plugin. An editor's row holds the label that it sent for its install. It also holds the time of its last refresh rotation and the hash of the secret that the rotation replaced. The export includes the time and never the hash. The store holds the hashes of single-use sign-in codes. Refresh-secret hashes live on `issued_jwt` | Account-global rows remain | Account purge removes both through `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/AccountPurger.java` | A sign-in code expires after 60 seconds. A session ends at its absolute deadline, on sign-out or on revocation. An MCP client's session lapses 90 days after its last refresh instead. An editor's session lapses 30 days after its last refresh and ends 90 days after pairing, whichever comes first. It becomes eligible for deletion with its token rows at absolute expiry or one day after revocation, whichever comes first. The hourly cleanup skips locked rows until a later pass. See `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/clientsession/ClientSessionPruner.java`. `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/auth/clientsession/ClientSessionIntegrationTest.java`. |
+| PostgreSQL MCP client grants — `mcp_client_grant` | Which MCP client an account approved for which workspace. Each row holds the client's metadata document URL, its self-declared name, its redirect, the workspace endpoint and the scopes. A grant that a passkey confirmed also holds the time of that confirmation and the id of the passkey credential, never the assertion. Each grant holds when its client was last used, to within an hour | Workspace-owned rows, one per approval | Account purge removes them through `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java`. Workspace purge removes the workspace's rows | A consent request expires after 10 minutes and an approved code after 60 seconds. An ended grant stays 12 months so the workspace's history can name the client, then the hourly cleanup deletes it. See `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/mcp/McpClientGrantCleanupJob.java`. |
+| PostgreSQL notification subscriptions — `notification_subscription` | Native account id, category, enabled state, start time and opaque unsubscribe capability. | Account-scoped, not workspace-owned | `NotificationAccountErasureAdapter` removes rows during account purge. Export includes choices but no capability | Retained until account erasure. Each capability only disables one subscription. Unsubscribe does not erase the opt-out, so old links remain valid. |
+| PostgreSQL mentor intake — `mentor_source`, `mentor_event`, `mentor_request` | References and metadata only, never message text. A source row names a provider message that a person sent to the mentor: its binding, channel, native message ID, revision, producer and deleted flag. An event row names an admitted provider event: its kind, what intake did with it, and its times. A sealed review's event row names the workspace, the review, its job and its admission digest instead. A request row holds its version, state, audience, scope stamp and deadline. A sealed review's request holds its event, its review and a code for each outcome in place of the audience and scope stamp. A message request also holds the question revision and provider event that its version admitted, and why it ended or why its delivery was stopped. A question belongs to the person who asked it. A person's sealed review event and request belong to the reviewed author. A board's sealed review event and request belong to the board and name no person. The author of a pull or merge request can have no linked, consenting account. Then its sealed review event and request belong to its work place: the workspace and the reviewed item. They name no person and hold no personal data. Row-level security limits each transaction to the rows of the person, board or work place that it binds. | Owned by a person, a board or a work place. Each source names its binding's or its thread's workspace. Workspace purge erases every owner's rows of that workspace (`mentor_erase_workspace`). Slack disconnect erases only the rows of questions that came through Slack (`mentor_erase_slack`). A sealed review's event and request go with their review, and the request's attempts with it. A purge deletes them, and a Slack disconnect keeps them. A board's request and event are also deleted with the board. A work place's event and request go with their review and with the workspace's purge | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` lists and deletes the person's own rows. A board's or a work place's sealed review event and request name no person, so person erasure keeps them. The list holds every column of a row except its account ID. The intake writers come in a later release, and the review intake is called only behind a gate that is closed by default | No time-based expiry yet. A deleted message keeps its row, so a late copy of the message opens no request. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorStorageIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataIntegrationTest.java`. |
+| PostgreSQL Slack reply coverage — `reply_coverage` | Workspace, Slack question reference, person, mentor request and delivery key. It holds no message text | Each row goes with its mentor request. A workspace purge or a Slack disconnect deletes the rows of the requests it erases | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` exports coverage references for the person. Erasure deletes them with the request | No separate expiry. The row stays until the request is erased. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/ReplyCoverageIntegrationTest.java`. |
+| PostgreSQL mentor places — `mentor_place`, `mentor_message` | A place row names one history that one person reads. It is their own app conversation, their app conversation in a workspace, a Slack DM or a Slack DM thread. It holds the kind, the workspace, the Slack binding, channel and thread root, and when the row was made. A message row holds message text: a question that the person asked in the app, or the mentor's answer to one of the person's requests. It also holds the message kind, its place, its request, the question that a thread question replies to, and when the row was made. A question's native ID is the client event ID of the app request, and an answer's is its own ID. A Slack question keeps its words in the Slack store, so it has no message row. Both belong to the person. Row-level security limits each transaction to the rows of the account that it binds. A person who leaves a workspace keeps their place in it, but the workspace conversation no longer reads it | Workspace purge deletes every person's places of that workspace, with their messages (`mentor_erase_places`). Slack disconnect deletes only the Slack places, with their messages. A message also goes with its request. The person's own place has no workspace, so neither removes it | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPlacePersonDataCatalog.java` lists the person's places and messages, with the message text, and deletes them. Account deletion also deletes the places, and their messages go with them. The mentor stores the answer in the person's place in the same transaction as the answer effect. It creates the place if necessary | No time-based expiry yet. A message is never edited: erasure deletes the row. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/MentorPlaceStoreIntegrationTest.java` |
+| PostgreSQL mentor control — `mentor_owner`, `mentor_attempt`, `mentor_attempt_basis`, `mentor_attempt_basis_edge` | References and metadata only, never message text. An owner row holds the account ID of a person who asked the mentor a question, and when the row was made. It orders the account's Stop and other control changes. An attempt row is one try at answering a request version: its lease, deadline and outcome. It also holds the model, connection and payer it runs on, and the native IDs of the readers that the provider proved for it. It names the catalog, the instance's or the workspace's, that numbers that model and connection. An attempt on the person's own model also holds the data-handling tier, the price row and the model's token limits that admission chose for it. A board's or a work place's review attempt names no person. A basis row and its edges name what an attempt read: each row's kind, ID, revision and time, never its text. Row-level security limits each transaction to the rows of the person, board or work place that it binds | An owner row has no workspace: workspace purge and Slack disconnect leave it. An attempt is deleted with its request, and a board's attempt also with its board. A basis and its edges are deleted with their attempt | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` lists and deletes the person's owner row, attempts, and the basis and edges of those attempts. A board's or a work place's review attempt, and a board attempt's basis, name no person, so person erasure keeps them. A list leaves out the account ID of each row except an owner row. A list of attempts also leaves out the lease token and the readers' native IDs | `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/MentorIntakeIntegrationTest.java`, `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataIntegrationTest.java` |
+| PostgreSQL mentor effects — `mentor_effect` | References and metadata only, never message text. An effect row is one post that the mentor will write for a request. It is a receipt, an answer, an app pointer or a failure line. A notice row is the fixed retention notice for a person on a Slack binding. It can also be a notice that the mentor sends a person on its own. A retract row removes one earlier post and names that post's effect and the reason. Each row holds its delivery key, kind, request version, route, scope stamp, basis ID and deadline. The route names the Slack workspace, channel, thread, source message timestamp, connection, linked account and native asker ID. The row also holds its outbox action ID and the delivery generation that it read. When it ends, it holds its outcome with the provider reference or a reason code. An effect belongs to the person who owns its request, and a notice to its person. Every effect names the person who asked, or the notice's person, as its account. Its route's linked account is that same person (`ck_mentor_effect_route_owner`). Row-level security limits each transaction to the rows of the person that it binds | Each row names its route's workspace. Workspace purge erases every owner's effects of that workspace (`mentor_erase_workspace`). Slack disconnect erases only the Slack effects (`mentor_erase_slack`). An effect is also deleted with its request | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` lists and deletes the person's effects and notices. Before the store steps, it writes a retract for each Slack post of the person that was or may have been sent. It withdraws each post that was never sent. It deletes each post's effect together with its retract. A list of effects holds every column except two. The account is the person. The route fingerprint is a digest of the route columns that the list holds. The schema holds the route's linked account to the row's account. The writer routes each effect to the person who asked, or the notice's person, so the route's native IDs name that person too | No time-based expiry yet. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/MentorEffectStoreIntegrationTest.java` |
+| PostgreSQL mentor board ordering — `mentor_board_owner` | No person data: the workspace ID and the ID of a board that the mentor works for. The row orders the board's control changes, as a person's owner row does. Row-level security limits each transaction to the row of the board that it binds | Deleted with its board or its workspace | Holds no person data, so person erasure does not reach it | No time-based expiry. `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/runtime/MentorBoardOwnerIntegrationTest.java` |
+| PostgreSQL outbox — `agent_action` | One effect that Hephaestus sends to the outside world, such as an email or a feedback copy on the reviewed work. It names the addressed account: for feedback, the developer. When a person claims an unclaimed account, its actions move to the claimed account. While it waits, an email's payload holds the identifiers of the notification, not its text. An admin's test email also holds the test address. A product-feedback issue's payload holds the issue title and body that routing rendered from the report. Each issue of a report keeps one action, with the report's id and the marker of the issue. The marker of the first issue is the report's id. A later marker is derived from the report's id and the private issue that the publication starts from. Publications from before 1.0 share one marker, which is derived from the report's id only. It also keeps where the issue is: the repository with its repository and installation IDs, and the issue number and node ID. It says whether the issue is public, and from which time a search reads. A feedback send's payload holds the feedback ID and the new copy's lane and generation. A Slack answer's payload holds the ids of its entry and turn, its Slack workspace, its channel and message timestamps. The payload of its removal holds the same place and the time when the question was deleted, but no words. The removal of a Slack answer for a person's erasure holds the locator of the answer. It names no account or recipient, so the erasure does not cancel it. A refusal notice holds its rendered text, its channel and the timestamps of its source message and of an edit of it. Its recipient metadata identifies the exact Slack provider, team and user, including users without a linked account. Consent announcements and channel joins hold channel and consent-request identifiers. Person export includes actions that address the account or its verified provider identities | A workspace's actions are removed with it. An action of the instance, such as an account email, stays until it ends. An action of a product-feedback issue becomes the removal of that issue, without the title, the body or the account. A pending issue of a removed report is not filed | Account purge and the instance-admin person job delete the account's actions in every state, sent ones included. They do not delete the action of a product-feedback issue that can exist. It becomes the removal of that issue, without the title, the body or the account. They also delete notices addressed to the person's exact provider identity after the payload is cleared. Role-change notices follow [Role-change security notices](#role-change-security-notices). Slack opt-out deletes those notices. Removing the workspace's Slack content deletes notices, joins and consent-announcement actions. A pending action is not sent. A send that already started still reaches the provider. A sent email stays with its recipient. The domain row, not the outbox, keeps the reference to a provider copy that erasure removes | The payload is cleared when the action ends. The ended row stays for 30 days. The action of a product-feedback issue stays as long as its report. A removal goes after 30 days if its search showed that nothing is left. Any other removal ends after at most 30 days as **Needs action** with an admin email, and stays until an admin confirms the manual step. A search that finds no lost first issue ends in the same way. It keeps the kind, what a comment on the work does, the outcome, the reason and the provider reference, such as the email Message-ID. It also keeps what the action wanted at the provider and what was last seen there. Slack post outcomes and their keys stay while their source entry is unredacted. A confirmed digest receipt also keeps the posting-time Slack workspace and user ids, with its channel and message timestamp. They hold no payload. A durable ledger event or action settlement removes them after source redaction or deletion. Account or workspace erasure removes them |
+| PostgreSQL restore checks — `restore_target_read` | The provider target key and the times of the restore and the check | The record stays to show which work items the restore checked | No account or content | The target key identifies the repository and work item by number. No time-based expiry yet. |
+| PostgreSQL durable work — `event_publication` | The Spring Modulith event publication registry has one row per pending or failed durable listener. It holds the serialized event and its delivery attempts. The event holds source and recipient ids, bounded lifecycle information and timestamps, never an address or work text. Slack withdrawal confirmations also hold the journal fact ID, the exact native subject and the Slack channel ID. The listener checks the team, decision and erasure hold before it sends. Person export | Instance-scoped: workspace purge does not directly reach it. Delivery rechecks source and membership | The row holds ids only. Role-change publications follow [Role-change security notices](#role-change-security-notices). Person erasure deletes matching Slack withdrawal confirmations through `CorePrivacyPersonDataCatalog`. The native provider, team and subject must all match, including for a person without an account. Notification delivery resolves the address at send time from `account.primary_email`. Account purge clears that field. A resubmitted notification for a purged account therefore has no recipient and completes as withheld | Completed publications are deleted. Notification kinds use their bounded lifecycle window ([Data retention](../data-retention.mdx)). Source erasure, opt-out or lost eligibility completes queued mail without sending on the next attempt. `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/notification/NotificationRedeliveryJob.java`. |
+| PostgreSQL provider event inbox — `provider_event` | Each verified webhook delivery as received: its payload and resources, with the provider identities, names and message words that the provider put in it. The end of the handling empties the payload. An event that was handled before the upgrade to this behavior keeps it until the event expires. A Slack direct message that the mentor takes is the exception. Its payload is `{}` until the mentor opens a request for the question, and a refused question keeps `{}`. The row names the Slack channel and message timestamp. It records the author if the person linked an account. The event of another Slack message also names its channel and timestamp. An event of GitHub names the IDs of its repository, issues and comments. Outline sends the complete document, also for a collection that nobody selected. Of each Outline event, Hephaestus keeps only the event, the IDs and the times. It keeps no title, text or person. A failed or waiting Outline event from before the upgrade to this behavior keeps the complete document until it expires or an erasure empties it. An Outline event names its document and collection as resources. The deletion of an Outline document or collection lists no resources. The press of a button in Slack also keeps `{}`, and its row names no person. A failed event also records its error class and the account that replayed it | A handled event stays for 3 days, a failed event for 30 days (`hephaestus.connections.inbox.handled-retention`, `failed-event-retention`). An event that waits for a new credential or for the resume of its workspace is deleted 30 days after its arrival or last replay. If a Slack message is deleted before its event is handled, the payload of the event is emptied. The same is true for an issue, a comment or a repository in GitHub. Workspace purge deletes the workspace's events. Erasing a GitHub, GitLab or Outline connection's data ends the queued, leased and failed events of that tool in the workspace. Each event then has an empty payload and the retention period of a handled event. Erasing a Slack channel deletes all its events, including leased events. Erasing a workspace's Slack data deletes its Slack events that wait, that a handler holds or that failed, and the handled events of the mentor | Each erasure pass deletes stored events whose payload names one of the person's identities of that provider. The event must name the same source server as the identity. For GitHub and GitLab, this is a user object with the person's id. GitLab `user_id`, `author_id`, `assignee_id`, `assignee_ids`, `merge_user_id`, `updated_by_id`, and `last_edited_by_id` also match. For Slack and Outline, it is the person's id. A Slack row of the mentor also matches when its author is the person's id. A Slack row also matches when its subject names the person, as for a direct message or an edit that names its author. A handled event with an empty payload matches in no other case. An export then does not list it, and an erasure leaves it until it expires. It holds no content. Its subject can still name a repository and its owner. For Slack, its subject and resources can name a channel, also of a direct message, and the time of a message. Names and email addresses alone do not prove a provider identity. Such author fields remain until the event expires. Erasure also deletes leased events and deliveries that arrived after admission or before a failed request resumed. Each handler write step locks the event and checks its lease epoch in the same transaction. If erasure removed the event, further writes roll back and the consumer records `erased-during-processing` without a retry. The replay attribution of the person's account becomes null. The event stays only if neither its payload nor its author nor its Slack subject matches the person's identity | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/inbox/ProviderEventPersonDataCatalog.java` |
+| Temporary review capture and context copies | A review's existing evidence receipt supplies safe copy facts. Temporary code is not a second export store | Copies carry their workspace in the evidence home before content is written. Capture admission stays with live copies until physical removal | Erasure waits for capture admission. Failed closes retain custody and are retried. Startup removes unlocked orphaned copies before admitting work, or refuses to start | [Temporary evidence and restarts](../practice-review-operations#temporary-evidence-and-restarts) inventories the copy paths and their owners. There is no separate database ledger. |
+| Server-local repository mirrors, checkout caches and attempt folders | Person export lists exact-linked repository history and safe copy facts, not raw Git objects or other profiles | Each server removes a workspace's mirror, with the checkouts it built from it, when the workspace stops monitoring or keeping the repository. Workspace purge erases the receipts in its transaction, and each server retries removal of its attempt folders until it succeeds | Person erasure cancels affected attempts and erases their receipts through `EvidenceFolderPersonDataCatalog`, without waiting for a server. Each server retries removal of its erased attempt folders until it succeeds. Repository owners erase Git authorship at the source, not by rewriting Hephaestus mirrors | Attempt-input lifetime follows [ADR 0090, decision 9](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0090-a-review-cites-only-captured-bytes-and-admission-verifies-each-citation-once.md). [`item-source-governance.mdx`](./item-source-governance.mdx) owns erasure requirements. A server that is gone took its folders with its volume. |
+| Conversation sandboxes | A running Hephaestus turn's sandbox holds the conversation's history and the context folder that it read, on ephemeral filesystem volumes. It is runtime memory, so no export lists it | Workspace purge takes back the workspace's sandboxes | After the erasure is admitted, its preparation removes the physical sandbox copies in the selected workspaces, before it erases database rows | A context change revokes the workspace's sandboxes, and the reaper deletes a revoked or idle one: `server/application/src/test/java/de/tum/cit/aet/hephaestus/mentor/conversation/host/TurnSandboxRunKindIntegrationTest.java` and `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/ConversationSandboxErasureIntegrationTest.java` |
+| Research datasets outside the instance database, held by the research team at `[location]` | Pseudonymized copies of data that a participant allowed for research, and the key that links codes to people, stored apart from the data | Workspace purge does not reach them | The person-erasure job does not reach them. The operator removes the account's data from datasets that are not yet anonymized | Kept while the research continues, then deleted or anonymized. Anonymized datasets cannot be reached and can remain. See "Research use of existing stores". |
+| Configured LLM provider | Prompts and responses for enabled purposes. Provider/operator access process | A completed request cannot be retracted | Provider process | Deployment-specific provider terms must define the bound before processing starts. See the [processor checklist](./processor-checklist.mdx). |
+| Product feedback model provider | Code-redacted report text and public issue titles for the instance-level draft. Personal data can remain after redaction | A completed request cannot be retracted | Provider process under the operator’s agreement | Separate processor assessment for drafts, including retention, training terms, and transfers. The workspace AI choice does not select this instance-level model. |
+| GitHub product feedback repositories, public and private | Rendered issues, report numbers on private issues, and an optional reporter GitHub mention on public issues | Cleanup follows removal of the source report | Public issues move to private. The app replaces issue text and closes the issue. Maintainers remove revision content or delete issues where required | GitHub controls its copy and history. Public readers can retain copies. See [Product feedback legal steps](../legal-pages.mdx#product-feedback-on-github). |
+| GitHub/GitLab/Slack delivery destination | Posted feedback. Source-provider export | Not silently crawled or rewritten | A person's erasure deletes Hephaestus's answers in the person's own Slack DM through the outbox. It also deletes the replies to others that showed feedback about the person. It lists for the administrator each reply that it could not delete, and the answers in the DM that Slack never confirmed. Provider comments: best-effort correction or removal through the operator path | The provider controls its copy and audit history. |
+| Application metrics | Aggregate operational counts without account, workspace, export or source labels | Not applicable | No subject-level series exists | Backend retention is deployment-specific. Operators must record it. |
+| Optional trace export and log collection | Trace timing and outcome. Collected log lines with stacks, account, user and provider ids, and operational correlation | Recipient-specific process | Recipient-specific process. A log store keeps its lines until its retention removes them | Off by default. Configure and document exact recipients, lawful bases and retention before enabling either. The processor checklist owns the approval evidence. |
+| External avatar hosts and browser caches | Image request address and visitor network metadata, including on public pages | Host/browser process | Host/browser process | No Hephaestus export or erasure of a third party's request logs. Record actual hosts and their privacy terms. |
+| Container logs and support bundles | Operational output. Logging policy excludes raw request bodies, model output, sandbox transcripts and secrets. Lines still carry identifiers: Hephaestus account and user ids, and the provider's numeric account ids, which the provider can map to a person. They carry no provider logins and no email addresses, but they can carry library exception text, so operators must assess exported bundles | No selective deletion | No selective deletion | Shipped container logs rotate by size ([Collecting logs](../monitoring.mdx#collect-logs)). Support-bundle retention is deployment-specific. |
+| PostgreSQL and filesystem backups | A copy of the backed-up personal-data corpus | No selective deletion inside a backup | Expiry of the backup copy | The optional encrypted off-host PostgreSQL backup overlay retains full backup chains by count, not by a legal time limit. Operators must document and enforce destination retention, including copies of `.env` and inbox evidence. See [backup and restore](../backup-restore.mdx). |
+
+## Mentoring telemetry
+
+Hephaestus applies these field classes when it writes mentoring telemetry.
+
+| Field class | Mentoring keys | Examples | Allowed sinks |
+| --- | --- | --- | --- |
+| Content | None | Messages, prompts, work text and provider responses | None |
+| Person identifier | None | Names, accounts, logins and email addresses | None |
+| Correlation handle | `traceId`, `spanId`, `workspace.id`, `run.id`, `review.id`, `job.id` | Trace, span, workspace, run, review and job IDs | Logs and traces |
+| Operational class | `run.epoch`, `mentoring.duration_ms`, `kind`, `mentor.event.disposition`, `mentor.event.reason`, `mentor.request.state`, `mentor.request.end_reason`, `mentor.request.work`, `mentor.request.advice`, `mentor.request.contact` | Event kinds, failure classes, counts and durations | Logs and traces. Only closed codes can label metrics. |
+
+The log format writes `traceId` and `spanId` as `trace.id` and `span.id`.
+Operators can use these IDs to find other records from the same trace.
+
+| Sink | Data and access | Retention and erasure |
+| --- | --- | --- |
+| Mentoring logs | Fixed events, declared fields, validated scope IDs and the exception class on failure. Operators only. | Container logs rotate by size. Set a limit of 14 days for collected mentoring logs. [Log records](../log-records#fields) explains how to select them. |
+| Mentoring traces | Span timing, fixed names and declared attributes. Operator access when trace export is on. | Apply a 14-day limit to the trace recipient that stores mentoring spans. |
+| Mentoring metrics | Instance-wide counts and waiting ages with closed code labels. Operator access through the metrics store. | Record the backend's retention in the deployment. The series have no person or workspace key for selective deletion. Stored exemplars follow the [trace ID policy](../log-records#fields). |
+
+## Security retention
+
+`provider_resource_operation` holds pseudonymous personal identifiers under [ADR 0101](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0101-a-connection-cannot-adopt-an-upstream-resource-whose-removal-is-unresolved.md).
+It holds the provider origin, resource identifiers, an ownership fingerprint and operation state.
+The fingerprint of a Slack or GitLab token is a domain-separated, unkeyed SHA-256 value, not the token.
+A GitHub installation on a personal account can identify that person.
+
+| Table | Purpose | Legal basis | Deletion trigger | Deletion proof |
+| --- | --- | --- | --- | --- |
+| `provider_resource_operation` | Protect the integrity of adopted resources against unresolved removals at a provider | Legitimate interest in integrity and security, GDPR Art. 6(1)(f) | Delete when the fence resolves or an instance admin releases it | `server/application/src/test/java/de/tum/cit/aet/hephaestus/connections/cleanup/ProviderResourceOperationDeletionIntegrationTest.java` |
+
+These identifiers have no workspace or person pointer.
+They cannot select a person's records for export or erasure.
+A data subject response must explain this retention purpose, legal basis and deletion trigger.
+The operator must document necessity and balancing before it relies on Article 6(1)(f).
+A public authority that processes data for its official tasks must identify its applicable Article 6 basis instead.
+See [GDPR Article 6 and Recital 49](https://eur-lex.europa.eu/eli/reg/2016/679/oj).
+
+An unresolved fence can remain indefinitely.
+It stays visible to instance admins, including after its connection or workspace is deleted.
+An instance admin can confirm out of band that the old resource is gone, then release the exact fence.
+The confirmation and release are audited. The audit does not copy the provider identifier.
+A workspace-only role cannot release a fence.
+
+Workspace purge keeps the `workspace` row to record the removal.
+It keeps each `connection` in the disconnected state without its credential.
+This keeps the link to any removal at a provider that still needs a decision.
+The `provider_resource_operation` row prevents reuse of the resource until that decision.
+
+The inactive Slack guard stays with the connection to reject the old binding.
+A rate limit can keep its deadline for the old credential generation. The deadline has no effect after removal.
+The model pool keeps a closed call permit for rate limits.
+It removes the permit when it next checks capacity after one minute, or three minutes if the permit lapsed.
+
+`provider_resource_operation_owner` holds the workspace authorization reference.
+It has no credential, provider payload or signed callback URL.
+Deleting the connection row deletes the reference. Workspace purge keeps both rows.
+Credential erasure keeps its existing deadlines.
+
+`connection_webhook_registration` and `connection_webhook` hold the webhooks and the Outline subscription of a connection.
+They have provider IDs, a fingerprint of the URL and the Outline route. They name no person.
+A disconnect and a workspace purge delete these rows after they record the removal of each webhook.
+
+The `connection` row holds the time of the next check of its webhooks, with the provider IDs of the projects. A disconnect and a workspace purge clear them.
+It also holds the time of an open token renewal until the result is known or the token goes. These values name no person.
+
+A connection that an earlier version disconnected can still have its rows.
+An hourly job deletes them when the disconnect is 24 hours old. A reconnect or a workspace purge deletes them earlier.
+[Provider resource cleanup](/admin/instance-admin#provider-resource-cleanup) describes the admin action.
+
+## Operator verification
+
+Each erasure, export and retention job publishes a bounded success/failure counter and an
+affected-row counter. The names, labels and cardinality guarantee are in the
+[observability contract](../observability.mdx). Alert configuration remains deployment-owned.
+
+1. Alert on `outcome="failure"`.
+2. Alert on `outcome="incomplete"`.
+   This means a retention pass exhausted its time budget with expired rows still in place.
+3. Alert if more than 48 hours pass without a successful daily `llm_usage_retention` run.
+
+Review this map with your [record of processing](./record-of-processing.mdx),
+[source governance](./item-source-governance.mdx), and the public privacy statement.
+
+## Member onboarding and AI choices
+
+`account` stores an account's AI choice (`ai_choice`: `NO_AI`, `IN_HOUSE_ONLY` or
+`CLOUD`) and when it was last changed. It is answered once and holds in
+every workspace the account is a member of. A row exists only once the person has answered. The
+account export includes it with the choice as that literal. Account erasure deletes it. Workspace purge never touches it.
+
+`ai_choice_wording` is the version of the wording that the person saw in User settings or on a workspace's setup page.
+The version is a date, and it does not name the page.
+The release that published it has the words: `data-handling-defs.ts`, `AiChoiceField.tsx` (`AiChoiceCards.tsx` for a version before `2026-12-27`), `AiChoiceSection.tsx` and `WorkspaceOnboardingPage.tsx` under `webapp/src/`.
+The value is empty for a choice from before Hephaestus recorded it, or from a client that sends no version.
+The account export then leaves out the choice's `wordingVersion`.
+
+`privacy_journal` also gets a fact when a person permits less AI than before, or first answers **No AI** or **In-house**.
+The fact has the account ID, the choice, its time and its wording version.
+[Erasure recovery](../erasure-recovery) applies it again after a restore. A choice that permits more has no such fact.
+
+The fact also has the provider user IDs that are linked to the account, also those that the person disconnected.
+Each ID comes with the type and address of its provider, and the time when it was linked. A Slack ID also has its Slack workspace ID.
+A provider can give a user ID to somebody else later. The time keeps the fact away from that person.
+
+The fact about an erasure has the time of each link too.
+Two other facts have the same IDs: a block of the account, and a membership that the person or an admin ended.
+A restored backup can hold such an ID under another account or under none. Only the ID then shows whose fact it is.
+
+When a person links another identity, except a Figma login, Hephaestus records a choice of **No AI** or **In-house** again, with its first time.
+These facts expire with the other facts of the journal. An erasure of the person does not extend them.
+
+`membership` stores which settings revision an account
+finished or skipped a workspace's setup page at (`onboarding_seen_revision`).
+It also stores when the person hid **Get started** in the workspace (`get_started_hidden_at`), and no value while the list shows.
+Neither column carries a choice about AI or free text.
+The person export includes both, and account erasure and workspace purge remove them with the row.
+
+`workspace` names the owner of a personal space (`personal_account_id`). Only the owner can enter the space.
+Person export lists the space's slug and creation time. The stores of the data inside the space export that data.
+
+Account erasure suspends the personal space and deletes its AI sandboxes. Then it deletes the space with everything in it and the owner's membership.
+`workspace_slug_reservation` then keeps a keyed hash of the space's slug, never the slug itself, for good.
+Before it creates a personal space, Hephaestus checks that hash, so no new space takes the address.
+The hash key is the one of [Login of a personal installation](#login-of-a-personal-installation).
+
+`workspace_onboarding_settings` stores whether the setup page is on and required integration
+identifiers. It holds no free text and is removed with workspace purge.
+
+`llm_model` and `workspace_llm_model` carry the declared operator (`operated_by`) and a data-handling note
+(`data_handling_note`), an admin-only field for region, agreement, renewal date and retention
+details. It is shown to admins only, never to developers, and must not name individuals. None of these tables has an independent expiry. Configuration changes also follow the
+existing configuration-audit retention policy.
+
+## Account membership and choices
+
+Membership keeps the account, workspace role, review selection and hidden preference.
+Logical removal records leftAt without granting current access.
+Membership also keeps the time of the last leave after the person joins again, so that work from before the leave does not go on.
+Unclaimed human accounts can exist before sign-in. Bots remain provider actors.
+
+AI choice and external delivery preference apply across the person's identities and workspaces.
+Erasure deletes dependent proof and feedback before membership, without anonymizing personal results by clearing developer identity.
+Identity restrictions retain provider and team keys after account removal.
+
+## Role-change security notices
+
+A security notice belongs to its recipient.
+Erasing that recipient deletes their notice from the outbox and from pending event publications.
+A notice addressed to someone else stays.
+
+Erasure removes the erased account's identifiers from that notice, whether the account made the change or held the role.
+The email describes an erased actor as “an administrator” and an erased affected person as “an account”.
+The notice keeps its change identifier, recipient, role change, delivery state and receipt.
+The outbox permits only this identity redaction.
+It rejects changes to the recipient, role, change identifier or other payload fields.
+
+## Research use of existing stores
+
+Research use processes stores that this map already lists.
+The latest `RESEARCH_PARTICIPATION` decision in `consent_decision` gates it.
+
+A research dataset release adds one store, the disclosure record: `research_disclosure` and `research_disclosure_subject`.
+It holds no dataset payload. It records which participant key each released file used for each account, and the exact grant that allowed the release.
+An instance administrator with a fresh passkey can read which keys must be removed, and why.
+
+Person erasure drops the account link, but keeps the key and records that removal is owed.
+Recording that the researchers removed a participant drops the link and the grant reference.
+Recording that the whole copy was deleted or anonymized deletes the subject rows.
+
+The disclosure header keeps the releasing administrator's account until that account is erased.
+An open disclosure blocks workspace purge.
+
+If a restore lacks a disclosure, the workspace keeps the reserved UTC days until an instance administrator makes them available.
+An instance administrator can also reserve days. The instance audit log records each change with the days.
+These dates name no participant, account or dataset.
+
+Before any further analysis, the research team checks the removal list. Hephaestus cannot revoke a downloaded copy.
+
+A research decision must cover the retained scope and name the current research organization (`consent_decision.research_organization`).
+[Legal pages](../legal-pages.mdx#when-a-new-decision-is-required) defines when changed wording requires a new decision.
+
+The research can use this data of a participant who allowed it:
+
+- Work in connected repositories and tools: pull/merge requests, issues, reviews, comments and chat.
+- Hephaestus practice results, their problems and practice feedback about that work.
+- The participant's responses to that feedback.
+- How the participant uses Hephaestus, including conversations with Hephaestus.
+
+The research uses no sign-in credentials or access tokens.
+A participant who stops Hephaestus from using their Slack messages has those messages erased from the instance database. The research team removes them from datasets that are not yet anonymized, and research does not use them again. Anonymized datasets cannot be linked to the participant and can remain.
+
+### Where research copies live
+
+The research team holds research datasets outside the instance database, at `[location]`.
+Before analysis, a code replaces name, username and contact details. The key that links the code to the person is stored apart from the data.
+Only the research team can reach the key.
+
+### How withdrawal and erasure reach research copies
+
+Withdrawal and person erasure act on the instance database. They do not reach research copies.
+The operator must close that gap:
+
+1. Apply the latest `RESEARCH_PARTICIPATION` decision of each account before any export or analysis.
+2. After withdrawal or a verified erasure request, remove the account's data from datasets that are not yet anonymized.
+   After a Slack message-use opt-out, remove the affected messages the same way.
+   For a released research dataset, the removal list names the dataset and the participant keys to remove.
+   It also names a key whose grant was withdrawn and later given again.
+   Follow [Record a removal](../research-program.mdx#record-a-removal) for each copy.
+   If you cannot remove the participant's data, delete the copy and record the closure.
+   You cannot export the same days again.
+3. Finish the removal without undue delay. This is a manual step of the research team.
+   Record the removal, or record that the whole copy was deleted or anonymized. Hephaestus cannot check the research team's storage. The record is the operator's statement.
+
+An anonymized dataset holds no link to a person. Withdrawal and erasure cannot reach it, so its data cannot be removed.
+
+### Residual retention of research copies
+
+- Pseudonymized research data and the key: the [record of processing](./record-of-processing.mdx) and the public notice give the retention criterion. No fixed period applies. The team then deletes or anonymizes them.
+- Anonymized datasets: outside the GDPR. They can remain and be published with no end date. They cannot be removed.
+- Consent ledger rows: unchanged. They are append-only.
+
+The operator's [record of processing](./record-of-processing.mdx) owns the research purpose, safeguards and retention reasoning.
+The operator's DPIA owns the risks.
+
+## Person request implementation inventory
+
+Exact identity resolution also includes registered provider rows whose type and normalized network
+origin are identical. Host case and a default port do not create a different provider instance. The
+native subject and Slack workspace key must still match exactly. A conflicting account link on any
+such row stops the request. Display attribution is never used to resolve it.
+
+Permanent suppression
+and native write locks use that same type, origin and native subject, including provider rows
+registered after erasure. Adding an equivalent provider row cannot reset a processing control.
+
+Slack workspace keys still distinguish suppression decisions. Sharing a lock does not merge Slack workspaces.
+Hephaestus checks these exact processing controls when a question arrives and again when a server starts its turn.
+An eligible model or a recreated mirrored profile cannot bypass an erased developer identity.
+This entry-point check does not itself remove copies that a running turn already holds.
+
+The user, workspace and authored-work context sources read their current data for each turn.
+They do not retain formatted personal-content caches. The unrelated practice-catalog cache remains.
+It contains workspace practice definitions, not copied developer profiles.
+
+Source connections register their provider instance even when nobody signs in through that provider.
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/connection/SourceProviderNamespaces.java`
+runs before activation and before an exact source URL spelling changes. Registration and native-control
+inheritance commit together, under capture admission. The synchronous listener in
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/IdentityRestrictionService.java`
+copies only exact type/origin/subject/Slack-workspace controls. It does not infer account ownership.
+
+A bound connection cannot be changed to a different network origin.
+
+Each active database store has an export and erasure contributor in its owning module.
+The shared mechanics in `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/spi/JdbcPersonDataStore.java`
+apply frozen row keys. The catalog owns its exact identity predicate, export fields and erasure policy.
+A new store must have both export and erasure. Shared provider metadata has an explicit empty selection.
+
+The inbox and replay-attribution stores also erase current matches of the frozen identity scope.
+Arrivals and retention do not invalidate their preview. Resume repeats them after an earlier receipt.
+Each pass covers deliveries stored before its inbox step. New deliveries remain admissible during erasure.
+
+For a personal context grant in Slack, the export includes a selected grant only if it still belongs to the account.
+Erasure also removes grants that belong to the account when the step runs. It repeats this check on each pass.
+
+| Store | Person export implementation | Person erasure implementation |
+|---|---|---|
+| `activity_event` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/activity/adapter/ActivityPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/activity/adapter/ActivityPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `activity_automation` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/activity/adapter/ActivityPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/activity/adapter/ActivityPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `person_evidence_copy` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`selectCopies`, safe copy facts, raw Git objects excluded) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`prepareErasure` erases the receipts in PostgreSQL, `removeErasedFolders` on each server, `erase`, idempotent receipt removal) |
+| `calibration_capture` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (the owner's item, version, digest, dates and note) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (the owner, a person in the capture or a repository contributor) |
+| `calibration_file` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (the owner's file IDs with no content) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (deletion of the capture also deletes its files) |
+| `review_attempt_input` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`select` through the person's copies, job and workspace only, no file content) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`prepareErasure` of the copies deletes the jobs' recorded files, `erase` deletes what remains) |
+| `review_step` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`select` through the person's copies, job and workspace only, no contents) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/EvidenceFolderPersonDataCatalog.java` (`prepareErasure` of the copies deletes the steps of the jobs, `erase` deletes what remains) |
+| `privacy_journal` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java` (exact account or provider identity, entry ID, kind and time) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java` (keeps the fact for erasure recovery until backup expiry) |
+| `person_data_store_administration` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java`, `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonDataStoreAdministrationContributor.java` (`select`, exact acting account, `export`, operational step facts) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java`, `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonDataStoreAdministrationContributor.java` (`erase`, clear the exact account reference and retain counts and times) |
+| `agent_run`, `review_job`, `review_composition_basis`, `composer_transcript_part`, `llm_usage_event`, `instance_llm_settings` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/agentruns/adapter/AgentPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/agentruns/adapter/AgentPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `account` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/adapter/CoreAccountPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/auth/adapter/CoreAccountPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `auth_rate_limit_bucket`, `passkey_credential`, `passkey_challenge`, `passkey_recovery_code`, `account_feature`, `account_public_activity_hidden_by_default`, `identity`, `issued_jwt`, `client_session`, `client_sign_in_handoff`, `mcp_client_grant`, `account_export`, `consent_decision`, `auth_event`, `config_audit_event`, `config_audit_event_acting_account`, `config_audit_event_membership_subject`, `event_publication`, `person_data_request`, `person_data_request_administration`, `identity_restriction` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/CorePrivacyPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `installation_account` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/connection/IntegrationCoreConnectionPersonDataCatalog.java` (`InstallationAccountPersonDataStore.select`, the connections of workspaces installed on the person's own provider account) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/connection/IntegrationCoreConnectionPersonDataCatalog.java` (`InstallationAccountPersonDataStore.erase`, replaces the login and removes the account ID in a purged workspace and keeps both in an active one) |
+| `git_repository_history` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`GitRepositoryHistoryPersonDataStore.select`, repository references only) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`GitRepositoryHistoryPersonDataStore.erase`, preserves upstream caches. Affected attempt folders use the evidence-erasure hook) |
+| `user`, `organization_membership`, `team_membership`, `repository_collaborator`, `issue_assignee`, `pull_request_requested_reviewers`, `organization`, `team`, `team_repository_permission`, `repository`, `milestone`, `issue_comment`, `pull_request_review`, `pull_request_review_comment`, `issue`, `pull_request_review_thread`, `git_commit`, `commit_contributor`, `commit_identity_change`, `commit_file_change`, `git_commit_committer`, `git_commit_authored_content`, `issue_merger` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `resource_reader` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`RepositoryReadersPersonDataStore.select`. `RepositoryReadersPersonDataStore.export` checks the selected keys against the frozen provider identities) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/privacy/ScmPersonDataCatalog.java` (`RepositoryReadersPersonDataStore.erase` removes all current matches of the frozen provider identities) |
+| `oauth_state_nonce`, `connection_audit` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/connection/IntegrationCoreConnectionPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/connection/IntegrationCoreConnectionPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `provider_event`, `provider_event_replay` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/inbox/ProviderEventPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/inbox/ProviderEventPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `sync_job` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/sync/SyncJobPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/sync/SyncJobPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `review_occasion` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/ReviewOccasionPersonDataCatalog.java` (the state for the requester, also the reason and times for the actor) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/itemevent/ItemEventPersonDataCatalog.java` removes both links to the person. `server/application/src/main/java/de/tum/cit/aet/hephaestus/reviews/adapter/ReviewOccasionPersonDataCatalog.java` reads attribution through these links. The decision has no copy of either identity. |
+| `item_event`, `item_event_evidence`, `item_event_requester` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/itemevent/ItemEventPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/itemevent/ItemEventPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `outline_document`, `outline_collection`, `outline_document_editor`, `outline_document_collaborator` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/outline/adapter/IntegrationOutlinePersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/outline/adapter/IntegrationOutlinePersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `slack_thread`, `slack_message`, `slack_participant_consent`, `slack_channel_consent_event`, `slack_monitored_channel` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/slack/adapter/IntegrationSlackPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/slack/adapter/IntegrationSlackPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `slack_personal_context_grant` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/slack/adapter/SlackPersonalContextPersonDataCatalog.java` (`select`, explicit export fields, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/slack/adapter/SlackPersonalContextPersonDataCatalog.java` (`erase` policy, `LiveJdbcPersonDataStore.erase`) |
+| `conversation_entry_tool_result_copy` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationToolResultCopyPersonDataCatalog.java` (never exported) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationToolResultCopyPersonDataCatalog.java` (`ConversationToolResultCopyPersonDataStore.erase`) |
+| `conversation_entry_feedback_copy`, `conversation_entry`, `conversation_turn`, `conversation`, `support_share`, `support_share_received` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`. `LiveJdbcPersonDataStore.export` for the support shares), `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationEntryPersonDataStore.java` (each message's own text without quotes from links) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`. The support shares: `LiveJdbcPersonDataStore.erase`) |
+| `captured_version` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/submission/adapter/CapturedWorkPersonDataCatalog.java` (the person's own captured work with its content, explicit export fields, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/work/submission/adapter/CapturedWorkPersonDataCatalog.java` (`erase` policy: delete the person's versions in every workspace, also those captured after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `mentor_effect`, `mentor_event`, `mentor_attempt_basis_edge`, `mentor_attempt_basis`, `mentor_attempt`, `mentor_request`, `mentor_source`, `mentor_owner` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` (the person's own rows, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` (`erase` policy: delete the person's own rows, also rows written after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `reply_coverage` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` (`LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPersonDataCatalog.java` (`LiveJdbcPersonDataStore.erase` and the mentor request cascade) |
+| `notification_subscription` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/notification/preferences/adapter/NotificationPreferencesPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/notification/preferences/adapter/NotificationPreferencesPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `silent_mode` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/adapter/SilentModePersonDataCatalog.java` (only while the row names the person, explicit export fields, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/adapter/SilentModePersonDataCatalog.java` (`erase` policy, `LiveJdbcPersonDataStore.erase`, `eraseAccount`) |
+| `agent_action`, `feedback_thread_resolution_actor` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/adapter/ActionPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/delivery/adapter/ActionPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`, `eraseAccount`). For `feedback_thread_resolution_actor`, `StillMatchingJdbcPersonDataStore.eraseStillMatching` clears the actor only if the actor still matches the person. |
+| `research_disclosure_subject`, `research_disclosure` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/operations/research/adapter/ResearchDisclosurePersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/operations/research/adapter/ResearchDisclosurePersonDataCatalog.java` (`erase` policy: drop the account link and record the owed removal, `JdbcPersonDataStore.erase`) |
+| `practice_version`, `feedback_response`, `feedback_thread_resolution`, `feedback_copy`, `slack_reply_deletion`, `feedback_basis`, `feedback_decision`, `feedback`, `feedback_copied_identity`, `result_mark`, `review_item_copied_identity`, `review_item`, `problem`, `problem_lineage`, `result`, `migrated_result_text`, `result_mark_created_actor`, `result_mark_removed_actor`, `feedback_decision_actor`, `trial`, `review`, `review_batch`, `review_schedule` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`) |
+| `practice_version_publication` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/practices/adapter/PracticePublicationPersonDataCatalog.java` (`select`, `export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/practices/adapter/PracticePublicationPersonDataCatalog.java` (`erase`) |
+| `feedback_copy_location` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`FeedbackCopyLocationPersonDataStore` exports the comment links of the person's own feedback, and only the keys of the other places, through `person_feedback_copy_locations`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`FeedbackCopyLocationPersonDataStore` deletes the listed places of the person, and stops when a place was never listed) |
+| `card_command` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`CardCommandPersonDataStore` exports the account’s commands and only the keys of other commands) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (deletion of the feedback also deletes its commands, which `CardCommandPersonDataStore` checks) |
+| `work_copy_generation` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`LiveJdbcPersonDataStore.erase`, `eraseAccount`) |
+| `review_feedback` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java`, `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/ReviewFeedbackPersonDataStore.java` (`export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/ReviewFeedbackPersonDataStore.java` (`erase`) and `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/PracticesPersonDataCatalog.java` (`eraseAccount`) |
+| `github_installation`, `github_installation_adopted`, `github_installation_decider` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/provider/github/installation/GitHubInstallationPersonDataCatalog.java` (the installations of the person's own GitHub account, adopted or not, matched by exact native identity, and the decisions that the person made) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/connections/provider/github/installation/GitHubInstallationPersonDataCatalog.java` (deletes the unadopted installations, clears the login and native id of an adopted one, and clears the decider reference) |
+| `product_feedback`, `product_feedback_resolver`, `product_feedback_filing`, `product_feedback_consent`, `product_feedback_destination` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/operations/productfeedback/adapter/ProductfeedbackPersonDataCatalog.java` (account-owned reports, choices, routes, and issue links) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/operations/productfeedback/adapter/ProductfeedbackPersonDataCatalog.java` (source removal after the outbox actions of the issues become removals) |
+| `membership`, `workspace_onboarding_settings`, `workspace` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/adapter/WorkspacePersonDataCatalog.java` (`select`, explicit export fields, `JdbcPersonDataStore.export`. `PersonalSpacePersonDataStore` exports the personal space's slug and creation time) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/adapter/WorkspacePersonDataCatalog.java` (`erase` policy, `JdbcPersonDataStore.erase`. `PersonalSpacePersonDataStore` ends the personal space with everything in it. `workspace_slug_reservation` keeps only a keyed hash of its slug, for good) |
+| `host_pairing` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/host/adapter/HostPairingPersonDataCatalog.java` (the person's approved pairing requests, without the code hash and the code challenge, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/workspaces/host/adapter/HostPairingPersonDataCatalog.java` (`erase` policy: delete the person's approved requests, also those approved after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `mentor_check_in` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorCheckInPersonDataCatalog.java` (the person's check-ins, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorCheckInPersonDataCatalog.java` (`erase` policy: delete the person's check-ins, also those recorded after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `mentor_message`, `mentor_place` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPlacePersonDataCatalog.java` (the person's places and messages, with the message text, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorPlacePersonDataCatalog.java` (`erase` policy: delete the person's messages, then the places, also those recorded after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `mentor_contact_settings` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorContactSettingsPersonDataCatalog.java` (the person's contact settings, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/MentorContactSettingsPersonDataCatalog.java` (`erase` policy: delete the person's row, also one saved after the preview, `LiveJdbcPersonDataStore.erase`) |
+| `mentoring_plan_person` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/MentoringPlanPersonDataCatalog.java` (where a plan names the person, with the plan, the role, the workspace and the time, through `person_mentoring_plans`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/MentoringPlanPersonDataCatalog.java` (`erase` policy: delete the rows that name the person, also those written after the preview, through `erase_person_mentoring_plans`) |
+| `mentoring_plan_person_milestone` | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/MentoringPlanPersonDataCatalog.java` (what the person changed about the milestones of a plan, `LiveJdbcPersonDataStore.export`) | `server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/adapter/privacy/MentoringPlanPersonDataCatalog.java` (`erase` policy: delete the person's rows, also those written after the preview, `LiveJdbcPersonDataStore.erase`) |
+
+A `HIDE_PUBLIC` row in `identity_restriction` retains only the provider id and provider user key.
+It honors a public-page objection, or the absence of an answer, after identity unlink or account purge.
+An account that never chose to show is hidden by default, so an unlink also writes this row for an account that has not answered.
+It is included in the person export and retained on erasure, like a suppression key. It does not stop internal processing.
+An explicit Show me choice clears only currently owned, linked identities.
+
+An `ERASED_ADDRESS` row in `identity_restriction` retains the provider ID and a keyed hash of an email of an erased person.
+It never holds the email, a person or a time.
+It names the erasure request that kept it only until this erasure is complete.
+
+Hephaestus needs it to recognize the email on a commit that it reads later, when the provider names no account for it.
+Without it, the next sync could store the email, the name and the message of the erased person again.
+The row has no end, because a provider can give the same commit back at any time.
+Hephaestus adds no row for an email that a profile or a linked commit then shows as another person's.
+
+The hash is a pseudonym, not anonymous data.
+Someone who has the database and the system key can test whether a known email is among the hashes.
+The person export and the preview of an erasure do not show the row, because nothing in it leads to the person after the erasure.
+
+`account_public_activity_hidden_by_default` holds only the ids of the accounts that the hidden-until-answered upgrade hid.
+A rollback of that upgrade restores exactly those accounts.
+An explicit choice removes the row of the account. Erasure deletes it, and the person export includes it.
+
+### Shared source content and Hephaestus tool results
+
+Milestones are selected by their exact creator reference. Commit file-change copies are selected by
+the exact author or co-author reference, never by a path, name or email. Erasure clears milestone
+content and attribution while retaining its operational row, and deletes selected file-change copies
+before contributor attribution is detached.
+
+A commit that keeps its message also keeps its file-change
+rows. This occurs when a corrected link gives the commit to another person while the erasure waits.
+A person who only applied another developer's commit loses their committer attribution. The other developer's file-change rows remain.
+
+The diff context of a review comment stays: it is the repository code that the comment points at.
+
+A mark that an erased administrator removed, and a decision that an erased administrator took on another person's feedback, both stay.
+Each loses its actor. Its words become the fixed text `Erased administrator text`, and a decision's note is cleared.
+
+Hephaestus exports the person's conversations and threads, their questions, Hephaestus's answers, votes and turn usage. Each answer keeps its own text. The export omits the quotes from links to results, problems and feedback.
+It does not export
+tool results, summaries or Pi runtime entries: these can contain context about other people rather
+than only the person's conversation. They are deleted with an erased person's conversations.
+
+Another member's conversation can hold tool results that read data about the person. These
+include their membership, conversations, documents, authored work, the reviews and comments they wrote, the
+commits they authored, or a review whose evidence contained them.
+
+A `read`, `bash` or `load_context` tool result can copy the data of anyone in its workspace. These tools read
+Hephaestus's context folder.
+A `search_conversation` result quotes the conversation's own entries, and these entries can repeat what a
+context folder result showed. Erasing an entry also erases the `search_conversation` results that quote it.
+Other tool results copy no one's data.
+
+The server stores a context folder result as a note of what was read and when, never its output (ADR 0154).
+A summary that a turn wrote after its question can quote such an output, so the server does not store it.
+The upgrade replaces each output that an earlier release stored by the same note.
+It also replaces the text of each stored summary, because an older summary can quote an output.
+A backup from before the upgrade still holds them. If you restore one, the migration converts them again before a server of this release starts.
+
+The preview freezes every workspace that holds
+the person's data. It also freezes each workspace that was connected to the person's Slack workspace and ever read a monitored channel.
+The Slack retention deletes the threads that name the person, so no row can show where the person wrote.
+
+In those workspaces, erasure redacts what a turn stored if the turn could read work of the person.
+It includes the turns after the preview, and exports none of what they stored. This is the last step of the erasure. It runs
+after every step that erases data that a turn can read. It also removes the turn
+sandboxes of those workspaces.
+
+`text_source` stores source IDs without the words of the sources.
+When Hephaestus stores feedback, it records the cited results and problems, even for withheld feedback.
+For private feedback on the practice page or in a conversation, it can also store the other sources that the writer read.
+It does so only if the writer recorded the sources and Hephaestus did not withhold the feedback at that step.
+The `feedback_basis` store exports the citations.
+When Hephaestus deletes feedback, it also deletes the citations and any private reads that it recorded for that feedback.
+
+For a conversation turn, `text_source` records what the turn could read.
+It names the repositories, Slack threads, Outline documents, results and feedback.
+For issues and pull requests, it names each person with a role on them, because their comment can be gone before the erasure.
+It also names a pull request with a commit that has an unlinked author or co-author, because a later sync can link that person.
+
+A repository, result or feedback that is not stored any more counts as work of the person.
+A repository also counts if it has a commit with an unlinked author or co-author.
+A pull request that the record names for such a commit counts if it still has one, or is not stored any more.
+A commit whose author text an earlier erasure removed counts as such a commit.
+A thread that is gone or lost a message counts too, in a workspace that ever read a channel of the person's Slack workspace.
+Feedback counts too when the answer that showed it is redacted.
+
+No export includes the source rows of a turn, because they tell what another person's answer could read.
+For each turn, the erasure step deletes the source rows that name the erased person.
+When Hephaestus deletes the turn, it deletes the remaining source rows.
+
+A turn from before this record has no complete record.
+The step then redacts every context folder result of that turn.
+
+For such a turn, the same step also redacts each answer.
+It redacts each later answer in that conversation and its threads too.
+It also redacts what derives from those answers.
+The Slack retention erases a context folder result earlier than the answers after it. The step redacts those answers too.
+Thus, other people in these workspaces can lose answers as old as the conversation retention, 400 days by default.
+
+Other tool results stay. The questions of other people stay, and so does an answer from before the first context folder result.
+Stored hidden reasoning is removed.
+Each redaction or edit removes it from the conversation where it erases words, and from that conversation's main conversation and threads.
+
+A conversation turn stores its context folder results when it ends. The last step holds a lock on each
+workspace that it selects until it commits. A turn in such a workspace cannot write or end while the
+step runs. The step also removes the turn's sandbox, so the turn does not end with what it read before.
+It starts again and reads only data that the erasure already removed. A turn in a workspace that the
+step did not select ends normally and keeps its results.
+
+A turn that starts after that step reads only data that the erasure already removed. If an earlier step
+fails, the last step has not run yet. It runs when the erasure resumes and then redacts the results
+that turns wrote in the meantime.
+
+A redacted entry keeps its row and position. Every summary that could have read it is redacted too,
+so Hephaestus's next turn summarizes the conversation again from the remaining entries. A redacted tool
+call and its result keep only their pairing. A redacted question keeps only its Pi entry id.
+
+Content admission and erasure use transaction-scoped native-identity locks through
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonRemovals.java`.
+The erasure side obtains its locks before the final preview check. Writers use READ_COMMITTED, hold a shared lock until
+their content transaction commits and check the permanent control after acquiring it. A lock can
+serialize team variants or hash collisions, but it never makes them the same person.
+
+Shared Outline documents and co-authored commits can contain the person's work even when another
+person is the primary author. The person export names those copies without their content, because
+the content is also the other author's work. Erasure clears the inseparable local copy of a
+co-authored commit and keeps the other author's stable attribution and operational facts. An Outline
+document is the team's work: erasure takes the person off it and keeps its title and body. Names and
+email addresses are not used to split content.
+
+A person export holds only the person's own data. Where a store also holds another person's content,
+the export names the row by its keys:
+
+- A message of Hephaestus in another person's conversation that showed feedback about the person.
+- The report of a trial, which holds the outcome of every developer.
+- The address and browser of a security event that another person caused, such as an admin who blocked the person.
+- The payer of a model call.
+- The resolution of a review thread of another developer's feedback.
+- A command that another developer confirmed on the card of their feedback.
+- The place of a deleted copy, if the feedback was for another developer or the copy is a Slack reply.
+
+Conversation exports contain each message's own text and numeric usage facts. Tool input/output,
+error text, Pi payloads and hidden reasoning are excluded: they can contain credentials or copied
+profiles from another person. The export columns are declared in
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/mentor/conversation/adapter/ConversationPersonDataCatalog.java`.
+Canonical stored messages are not changed by export.
+
+Slack AI projections check the native author and Slack workspace in SQL. Outline AI projections check
+native creator, editor and collaborator subjects in the document's provider instance. These checks
+apply to direct reads, workspace inputs and ranked search before its result limit. Provider sync may
+still mirror upstream records. The controlled rows do not return to these AI input queries.
+
+Feedback copied into another person's conversation is selected from its exact delivery message
+ID and workspace. The export includes the copied message, not the other person's profile or replies.
+Erasure redacts the linked message and every summary that could have read it. It preserves replies,
+message order and conversation times. A delivery workspace mismatch stops preview.
+
+Activity reconciliation acquires one ordered set of native-identity transaction locks before it writes events for their authors.
+It updates only admitted authors. An erased author cannot reappear in the activity ledger.
+This does not prevent reconciliation of other authors in the same batch.
+
+Hephaestus records an activity row only for a kind of work that the Activity pages show.
+Export and erasure still include seven recorded kinds from earlier releases.
+These record a pull request reopening, becoming ready or returning to draft, an issue reopening, a review dismissal, or a review thread resolution or reopening.
+
+An activity row with no resolved actor is still included when its work reference identifies an issue, pull request, review or comment by the person.
+A row that names another person stays out of that selection.
+An erasure keeps a comment event whose author changed to another person after selection.
+
+## Git repository history and short-lived attempts
+
+Person export lists repositories whose history may contain the person's commits under
+`git_repository_history`, using exact stored provider-user references for authors, committers and
+contributors. It never matches Git names or email addresses. The list includes provider and native
+repository IDs and the repository URL, not another person's profile.
+
+Raw Git objects in mirrors are caches of the provider's repository.
+The provider is the source of truth for Git authorship, and the workspace's organization controls it.
+Person erasure does not delete a mirror or rewrite Git history.
+A rewrite would change commit IDs and break citations, and the next fetch would undo it.
+To erase authorship in Git history, the repository owner erases it at the provider.
+Until then, sync can mirror records that remain there.
+
+A mirror can still hold the earlier objects after the provider erases them.
+Each workspace has its own mirror.
+To remove the objects, remove the repository from each workspace that monitors it.
+Wait for the mirror removal below, and then add the repository again.
+
+Each server keeps its own mirrors, one for each workspace and repository.
+Each process checks its mirrors every minute.
+It removes a workspace's mirror when that workspace no longer monitors the repository and no longer keeps its synced work.
+A stopped GitLab project keeps its synced work, so its mirror stays.
+Thus, repository removal and workspace purge remove the mirrors on every server.
+A process that is offline removes them within a minute after it starts again.
+
+Other workspaces keep their own mirrors of the same repository.
+`server/application/src/main/java/de/tum/cit/aet/hephaestus/work/scm/domain/workdir/GitMirrorRetention.java`
+and `server/application/src/test/java/de/tum/cit/aet/hephaestus/workspaces/ScmWorkspaceErasureIntegrationTest.java`.
+
+### Login of a personal installation
+
+A workspace can be installed on a personal GitHub account.
+Then the login of that account is the name and namespace of the workspace.
+It is in the workspace slug, the display name, the account login, the connection name and the monitored repository paths.
+This is the same kind of data as the `owner/name` path of a repository.
+If the workspace uses a GitHub token, the connection settings also hold GitHub's ID of the account.
+
+Person export lists the connections of these workspaces under `installation_account`, with that ID.
+Export and erasure find such a workspace by the ID that a token connection stores, also after the account got a new login.
+If no ID is stored, they find it by the present login of the person.
+
+While the workspace exists, person erasure keeps the login and the ID, because the workspace still uses them.
+The purged workspace keeps its row, so that nobody else can take its slug.
+
+Person erasure removes the login from a purged workspace:
+
+- If the workspace is purged when the erasure runs, the erasure removes the login at once.
+- If the workspace still exists, the erasure records the workspace with the ids of the selected connections.
+  The purge of the workspace then removes the login, also after the erasure is complete.
+  The record holds only these ids and the time it was made, in `workspace_namespace_erasure_connection`.
+  The workspace keeps the time in `workspace.namespace_erasure_pending_at`.
+  It names no person, like the record of the Slack replies that an erasure deletes.
+  It stays until the purge removes the login and deletes it, or until the workspace is deleted.
+- GitHub can report an App installation on the person's account after the erasure started.
+  Then Hephaestus makes the same record for the personal workspace of that installation.
+  It recognizes the account by GitHub's ID, never by the login.
+- The slug and the account login become `erased-<id>`.
+  If that name is taken, or is a form of the person's login such as `erased_<id>`, they become `erased-<id>-<n>`.
+- The display name becomes `Erased workspace`, and the selected connections are named `Erased connection`.
+  A later purge does the same for each GitHub and GitLab connection that came after the request.
+- The connection settings lose the login, and the ID of the account that a token connection stores.
+- The old slug stays reserved, so that nobody else can take it.
+  For this, Hephaestus keeps a keyed hash of the slug, never the slug itself.
+  It keeps the same for the slug that the login names, unless another workspace uses that slug now.
+- The workspace records when its login was removed, so it is never renamed twice.
+
+Erasure needs the system key, which the `prod` profile always has.
+An erasure can miss a workspace that someone connects to the person's account with a GitHub token after the erasure started.
+An erasure by an older release can also have left a workspace without a record.
+[A purged workspace still holds an erased person's login](../person-data-requests.mdx#a-purged-workspace-still-holds-an-erased-persons-login) has the remedy for both.
+A slug that the workspace had for an earlier login of the account stays reserved as it was written.
+
+The hash key is a random value that Hephaestus stores sealed with the system key (`HEPHAESTUS_SECURITY_ENCRYPTION_KEY`).
+A rotation of the system key seals the hash key again and keeps these reservations.
+The database alone cannot match a hash to a slug.
+
+Hephaestus erases its own person records, derived data and collected copies. Person erasure cancels
+affected in-flight attempts and deletes their evidence folders through the evidence-erasure hook.
+The job-folder contract does not change: the next reconcile pass or a restart removes the folder of every attempt
+that no longer runs. One owner at a time removes a job's
+folders, and cleanup retries a job that another owner holds on its next pass. Repository history is not
+exported as an unfiltered Git object archive.
+
+Person erasure and workspace purge mark the selected evidence-copy receipts `ERASED` and clear their copied
+identities. In the same transaction, they delete the recorded files of the captured work. They wait for no server acknowledgement.
+
+Each running server checks its local erased copies every 30 seconds and after a PostgreSQL notification.
+Held leases and failed removal can delay cleanup, which retries until it succeeds. A server that returns later removes its erased copies in its next reconcile.
+An erased receipt cannot authorize a restored folder.
+
+A receipt keeps its sandbox ID until sandbox deletion succeeds. Servers with agent jobs on delete those
+sandboxes. Every server removes its own affected attempt folders and gateway archives, also with agent jobs off.
+
+A failed sandbox or archive deletion does not prevent removal of the other local copies.
+Cleanup retries automatically, and `HephaestusEvidenceReconcileStalled` reports failed cleanup on the server that
+owns it. See [Alert response](../production-operations-runbook.mdx#alert-response).
+Preparation that waits for capture admission does not block release.
+
+### Outline at more than one address
+
+An Outline workspace can have more than one server address on an instance, for example before and after a move.
+For what restricts or erases, the same team ID and the same Outline user ID are the same person at each address.
+This applies to the restriction of an erasure, to the rows that an erasure selects, and to the No AI choice.
+It never gives a sign-in, an account link, an export or a delivery: these use the exact address.
+After an erasure, the restriction refuses a sign-in and an account link at each address that the erasure covers.
+
+An erasure leaves out an address where somebody signed in to another account that links the same Outline user.
+That account ends only with an erasure of its own.
+A listed account that nobody signed in to ends with the person.
+An identity without a team ID stays at its own address.
+
+Outline states its own team ID and user IDs.
+So a server that the operator approved or set up for account linking can state the IDs of another team.
+An erasure of a person on that server then also covers the person with the same IDs in the other team.
+A No AI choice then also keeps that person's documents from AI.
+It does not let anyone read data of the other team.
+Approve only Outline servers that you trust with this.
+
+A restriction from an earlier release reaches another address when a workspace next connects Outline at that address.
+It does not erase what that address already holds of the person.
+An instance admin can erase that with a request for the identity at that address.
+`server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonAtTwoTeamAddressesIntegrationTest.java` tests these rules.
+
+### Copied evidence and secondary subjects
+
+A person can appear in a review's captured evidence without being its primary developer. The preview
+freezes the exact job IDs from native-identity capture receipts. That job is not exported. Its
+evidence snapshot and diagnostics, its evidence folder and the Hephaestus tool results in its workspace
+are erased through those IDs. The practice results and feedback it recorded about another developer are
+not exported. They stay, except those that the personal-data table above removes for the person.
+
+The person-erasure transaction clears a selected receipt's native provenance. Review job retention removes
+receipts whose job is gone, except a receipt that still names a sandbox to delete. That cleanup identity stays until
+sandbox deletion succeeds. Unrelated review jobs and other people's profiles and replies are not selected through
+repository history alone.
+
+Provider-feedback inspection also covers unconfirmed summary and inline writes.
+`ExternalFeedbackPersonDataStore` includes the exact reviewed-work locator when the provider has
+not returned a comment handle and freezes a SHA-256 fingerprint of operational delivery facts in
+`PersonDataSelection.externalDeliveryRevision`. A changed write on the same selected row invalidates
+the preview. No feedback body, profile, credential or subject is placed in this fingerprint.
+
+An unconfirmed write with no exact inspection locator fails closed. Erasure cannot silently discard
+its delivery record. The `feedback_copy` store exports the provider link from `comment_placement.external_url`.
+It deletes the placement and the copy in the same transaction.
+
+A conversation copy that a receipt delivered or settled unconfirmed is the one exception. Its words are
+in Hephaestus, which the same erasure redacts, or in a Slack reply. The preview lists that reply as an
+external copy with a `slack:` locator. A claim that no receipt settled still fails closed.
+
+A delete of feedback also deletes its copy rows, but the comment or the Slack reply stays with its provider.
+Retention and the erasure of a source or another person first keep the place of each such copy (`feedback_copy_location`).
+If a check could not tell whether the comment was posted, the place is the work that the comment may be on.
+Each row belongs to the developer, or to one person whom the feedback's copy record names.
+The preview of that person's erasure then lists the place as an external copy, as it lists a copy that Hephaestus still stores.
+
+A kept place has three limits:
+
+- It exists only for feedback that this or a later release deleted.
+- Someone can have removed the comment since, so a listed place can be empty.
+- Where the copy record of old feedback is not complete, it can name too many people, or only the developer.
+
+A person's erasure deletes a listed reply that names one Slack message (`slack_reply_deletion`). It freezes the
+reply's locator when the erasure is admitted, and deletes the reply through the outbox, on the action of the reply. It
+keeps each outcome on the request (`person_data_reply_deletion`) until the request completes. A reply that Slack does
+not let it delete is listed for the administrator.
+
+The same store freezes every answer of Hephaestus in the person's own Slack DMs that has a message timestamp, whatever
+it showed. From the admission on, Hephaestus sends no new answer to the person. The step waits while an answer is on its
+way, for at most 24 hours after Hephaestus queued it. An answer that Slack confirms after the preview joins the frozen
+replies at this step.
+
+Slack may hold a post that it did not confirm.
+If Hephaestus sent the answer again, the earlier post may remain after Hephaestus deletes the confirmed post.
+The store freezes one line for each DM with such answers, including a teammate's DM if the answer showed the person's feedback.
+The administrator checks `slack:<team>/<channel>?after=<ts>&answers=<count>` because it names no individual message.
+
+A comment on GitHub or GitLab can be uncertain, because its write got no answer. An erasure that meets one stops and
+queues a readback, also in a suspended workspace. If the readback gets no answer, the erasure lists the copy with its
+work (`feedback-copy:<copy id>?on=<address>`), and the administrator decides about it. The request keeps the listed
+copies. A purge and retention have no such decision and keep waiting.
+
+The administrator records what happened to the listed copies: all removed (`externalCopiesRemoved`), or at
+least one not confirmed gone (`externalCopiesUnconfirmed`). The erasure dialog and the erasure recovery manifest
+record one of the two, never both. The privacy journal keeps the value. A self-service account deletion stops
+until an administrator resolves the copies.
+
+`ConversationSlackReplyLocators` names the reply from the turn and the Slack DM that the reply went to. It
+also reads the stored `slack_ts` and the question's entry ID, which the reply carries as Slack metadata. It
+never reads the outbox row.
+
+When Hephaestus admits the send of a reply, it records the Slack workspace and DM on the question entry. The columns are
+`conversation_entry.slack_post_team_id` and `slack_post_channel_id`. A send that Slack refused clears them.
+They outlive the question's redaction, a relink to another Slack account and a disconnect.
+
+A reply from before these columns falls back to the conversation's DM of now, and its locator ends with `&dm=unrecorded`. If Slack does not find that message, the reply can
+be in an earlier DM. The erasure lists it and does not count it as gone.
+
+A person's erasure also waits while the mentor removes the person's own Slack posts (`person_data_external_removal`).
+
+When a person deletes a question, Hephaestus also deletes its reply from Slack, if Slack posted it less than 24 hours before.
+If Slack did not confirm such a reply, Hephaestus looks for it in the direct message and deletes it if it finds it.
+The outbox action holds the reply's locator until it ends, and the person's erasure deletes the action.
+
+An erasure deletes only the Slack replies that it lists. These copies stay in Slack:
+
+- An older reply that repeated words from an erased channel. The channel erasure does not list it, but the person's own erasure does.
+  See [Find older Slack replies after a channel erasure](../remove-feedback-from-a-provider.mdx#find-older-slack-replies-after-a-channel-erasure).
+- A reply that an erasure from before this release did not list.
+- A copy from 0.x.
+- A Slack answer in another person's DM that repeated feedback without a claim.
+- An answer in the person's own DM that Slack never confirmed.
+  An earlier post of an answer that Hephaestus posted again can also stay in Slack.
+  In both cases, the post stays unless the administrator finds it and removes it.
+- A note in the person's own DM that an answer failed. It holds no words of the person.
+- A fixed notice of Hephaestus, for example the reply with support contacts. It holds no words of the person.
+
+`Removals.held` reads the newest state of the exact frozen keys of review jobs while an erasure is active
+or resumable. It reads the frozen result keys the same way, also the keys of the results of migrated history
+whose text the erasure clears.
+A history read refuses such a result until the erasure completes. A leased-session check of the job
+capability hash rejects stale queued callers after completion. Erasure revokes that hash without retaining
+a second subject identity. This applies to automatic feedback, approved feedback and recovery.
+
+An erasure deletes a result's review items before the result.
+`Removals.held` keeps migrated history closed if the erasure stops between the two steps.
+After that check, a history read reads each served row again by its id.
+So a row that an erasure deleted after the read is not served, also when that erasure completed.
+During a rolling upgrade, an older server does not have this check yet.
+
+The job step deletes the job's run and, after a hand-off, the measuring run that handed the job on.
+
+The result step also deletes the feedback whose basis cites its results.
+This includes feedback composed after the erasure was admitted, which the frozen feedback selection does not name.
+If a copy of that feedback may be outside Hephaestus, the step stops and the request is `FAILED`.
+The copy then keeps its locator for its removal.
+
+`AgentPersonDataCatalog` also includes legacy provider comment references retained on jobs,
+even when no feedback copy was recorded. It lists the exact reviewed-work
+locator and freezes those inspection facts with the same fingerprint rule. A changed legacy
+comment reference requires a new preview. A missing exact locator fails closed before deletion.
+
+## Contributor change contract
+
+Keep each store in its owning module's `PersonDataCatalog`. The core privacy service coordinates
+frozen selections and receipts, not provider-specific matching. Use the existing contributor SPI
+instead of a second deletion service or an operator-SQL fallback. A new store cannot ship until:
+
+1. Its physical table or derived-copy kind is classified here, and exactly one catalog declares it.
+2. The catalog implements exact identity selection, an explicit export projection and idempotent
+   erasure. Credentials and other people's profiles are excluded. A shared operational row needs
+   an explicit anonymization or empty-selection policy, not a name/email match.
+3. Both implementation citations are in the inventory table above. Runtime registration verifies
+   that declared stores equal implemented contributors. Architecture checks verify coverage.
+4. Focused tests cover a source-only identity, two workspaces and another person left intact.
+   They also cover changed preview, failure/resume and any writer or derived-copy boundary relevant to the new store.
+5. The controller-facing retention and source-governance records and data-subject disclosure match
+   the implementation. Declare inbox, backup and provider limits rather than promising their erasure.
+6. Each kind of record that depends on the store's rows has its cells in the
+   [cascade table](/contributor/system-design#cascade-table).
+
+The existing executable proof includes
+`server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/AccountErasureIntegrationTest.java`,
+`server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonDataJobResumptionIntegrationTest.java`,
+`server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/EvidenceFolderAccountErasureIntegrationTest.java`
+and `server/application/src/test/java/de/tum/cit/aet/hephaestus/accounts/privacy/PersonDataRegistryTest.java`.
+The architecture test proves ownership and documentation coverage. It does not prove arbitrary
+contributor behavior. Those behavior tests remain required.
+
+### Upgrade attribution clearing
+
+The person-data migration clears these old references:
+
+- Administrator attribution on instance/silent-mode and model settings.
+- Legacy ADMIN/USER connection-audit actor references and details.
+- Membership-history subject references without an exact contributor ID.
+
+It also invalidates pending integration authorizations.
+No identity is inferred from a display name, login or email. A legacy Outline mirror without an exact
+provider instance stops the upgrade. Before applying the upgrade, complete these steps:
+
+1. Back up.
+2. Verify recovery.
+
+The shipped migration fragment owns the exact operator procedure.
+
+The contributor-link migration clears `commit_contributor.user_id` where the linked user is on another kind of provider than the commit's repository.
+A cleared row stays in the mirror without a user.
+Person export and erasure of that account no longer reach the row or the commit data found through it, because they follow `user_id`.
+Capture consent no longer counts that account for the commit.
+This is the same state as any unlinked contributor.
+The migration logs a count and no personal values.
+
+The first-author migration sets `commit_contributor.user_id` on GitHub commits where the row proves the user.
+The proof is a noreply address that holds the author's account id, or an email stored on exactly one user of that provider.
+Person export and erasure of that account then reach the row.
+The migration infers no identity from a display name, a login, or `git_commit.author_id` alone.
+It marks no row, so an administrator can clear one link by hand, and only a backup restore undoes all of them.
+It logs a count and no personal values.
+
+Earlier releases could set a commit's author or contributor without an answer from the provider.
+Person export and erasure follow those values, so they can reach a commit that the person did not write, or miss one that they did.
+The commit link correction job reads these values from GitHub and GitLab again by default.
+GitLab answers only for the author email of the representative commit. The job also asks GitLab about each new author email that Hephaestus cannot match.
+An email that appears only as a committer or co-author has no answer, so its value stays.
+
+The commit link correction job overwrites `git_commit.author_id`, `git_commit.committer_id`, and `commit_contributor.user_id` with the provider’s answer for an email on a repository.
+If the provider says that no account owns the email, the job clears these values.
+The stored-email pass of later enrichment does not restore cleared links.
+
+Commit ingestion can still link a new or existing commit through an email stored on exactly one user of its provider.
+That ingestion can refill a link that the job cleared. The queue does not reopen automatically.
+Stored-email capture preserves an existing actor link, including a link from the provider’s answer.
+A new GitHub commit can also link through the account id in a noreply address.
+If the provider gives no answer, the job changes nothing.
+
+If the provider names no account for an email, the job compares the email with the hashes that erasures kept.
+A match counts as an erased person.
+
+The job never links an erased person.
+When the provider names an erased person, the job removes the email from every commit and contributor row of that provider.
+It leaves a commit where the email is beside the link of another person who has it on their stored profile.
+It also removes the message and the file list of each commit that the person wrote or co-wrote, and the links beside the email.
+GitHub commit enrichment does the same for the emails that it asks about.
+
+The commit list of a GitHub pull request does the same for each email beside which it names an erased person.
+A person erasure removes the emails whose hashes it keeps from each commit where no link is beside the email.
+
+The commit's line counts stay, without a person.
+Person export and erasure follow the new values from then on, and earlier exports are not recalled.
+
+Hephaestus keeps no copy of the removed email, and at most a keyed hash.
+A new commit can bring the same email, and holds it until the provider's next answer.
+[Person data requests](/admin/person-data-requests) lists the limits.
+
+`commit_identity_resolution` holds the job's queue. It points at a commit and holds no email.
+`commit_identity_change` holds one row for each changed link: the column, the row id, the old and new user ids, the outcome, and the time.
+It holds numbers and fixed labels only, so an administrator can undo a wrong correction from it.
+Person export includes the rows that name the person, and erasure deletes them.
+The server deletes a row after 90 days, whether the job is enabled or not.
+
+The commit-erasure migrations mark the commits that they recognize as emptied by an earlier erasure.
+They also mark each older commit that has no message and no file list.
+They remove the person's part from each commit that still names a person whose erasure is complete.
+They also delete the file list of each commit that is linked to such a person as author or co-author.
+They cannot be reversed.
+
+The conversation store holds no data from releases before it. The upgrade that added it deleted
+every earlier conversation, including the Hephaestus copies of Slack DMs. Slack keeps its own
+copy of each DM. Feedback shown in an earlier conversation keeps its state, but its copy no longer
+names the message that showed it.
+
+### Old GitLab review IDs
+
+Before 1.0.0-rc.30, Hephaestus used the GitLab user ID of a reviewer to derive the review ID.
+The migration replaces the old ID of each GitLab review that the mirror still holds without an author.
+The new ID identifies only the review.
+New captures omit the reviews of erased GitLab reviewers.
+
+The migration checks retained review inputs for the IDs it replaced.
+It deletes the recorded inputs of each attempt with a match.
+It removes matching files from the composition basis and staged evidence.
+It revokes the affected copy receipts so that the server deletes the attempt folders.
+If a review was already absent from the mirror, the migration cannot match its ID.
+
+The table gives the default retention periods for copies that can still hold an old ID.
+[Data retention](../data-retention.mdx#postgresql) lists the controls for these periods.
+The review job retention task runs every six hours only when `AGENT_ENABLED` is `true`.
+When it is off, the copies that depend on this task can remain indefinitely.
+
+| Copy | When the copy expires or the server deletes it |
+| --- | --- |
+| A quote in a practice result or its problems (`result.evidence`, `result.example`, `problem.citations`) | 400 days after Hephaestus records the result. The result stays while feedback cites it or a review still reads it. |
+| A trial report (`review.report`) | 30 days after the trial ends. The daily task at 03:00 clears the report even when `AGENT_ENABLED` is `false`. |
+| The output of a review job (`review_job.output`), why the job ended (`review_job.outcome`), and how its measurement ended with the error (`review_job.measured_status`, `review_job.measured_error`) | 14 days after the job ends. The review job retention task keeps them longer while the job waits for delivery. `review_job.error_message` can repeat the error and stays until the server deletes the row. The measurement's error is in no export. |
+| A staged candidate (`review_item.staged_payload.candidate`) and its evidence | The candidate expires when the job ends or the evidence expires, whichever comes first. The `staged-practices` pass of the review job retention task clears it. |
+| Composition inputs and the tool trace, which can include a quote in a draft (`review_composition_basis.payload` and `review_composition_basis.tools`) | The review job retention task deletes both after the basis expires. The basis expires after 24 hours or sooner if the evidence expires first. |
+| Work and note of a saved case (`calibration_capture`, `calibration_file`) | The trial retention period from capture. The owner can delete the case earlier. Loss of access, removal of the source, person erasure and workspace deletion also end the case. |
+| Recorded files of captured work (`review_attempt_input`) | At the seal of the review's results. Otherwise, up to 30 seconds after the job ends, the evidence expires, or the copy is 24 hours old. |
+| Steps of a review (`review_step`) | The server deletes the loop keys, outputs and errors 14 days after the job ends. While the job stays open, it deletes them when the step is 14 days old and its copy of the work expired. They go earlier when the review is cancelled or loses its access, and in the other cases that [Data retention](../data-retention.mdx) gives. It deletes the rows with the job. |
+| A model reply in a composition (`composer_transcript_part.answer`) | When the run leaves its lease |
+| A debug transcript of a review or composition | 24 hours from the time the server saves the transcript, or sooner if the copied item event expires first |
+| A feedback summary (`feedback.body`) or a line or file note (`feedback_copy.body`) that quotes the ID | 400 days after delivery, or after creation if delivery never occurred. A copy that still needs a cleanup receipt can delay deletion. |
+| A copy of that feedback on the provider | Hephaestus sets no expiry for the post. See [Remove feedback from a provider](../remove-feedback-from-a-provider.mdx). |
+| A conversation entry that quotes the result (`conversation_entry`) | The conversation retention period of 400 days. A tool result can expire sooner under the [source retention rules](../data-retention.mdx#postgresql). |
+| A self-service account export that includes the quote in feedback or a conversation | 48 hours after the export is ready, or sooner if the source changes |
+| Text that a review or conversation sends to a model provider | The provider's own retention period. Even after the upgrade, a conversation can load the evidence and example of a result that still exists. |
+| A debug log of GitLab review creation | The operator's log rotation and retention periods |
+| A database backup | The operator's backup retention period |
+
+The [read-only query](../person-data-requests.mdx#an-old-quote-can-hold-a-gitlab-review-id-of-an-erased-person) checks quotes in results and problems.
+
+### Erasure after recovery
+
+Completed erasure receipts discard identifying scope.
+A database restored to an earlier point cannot reconstruct a later erasure from those receipts or from WAL after the chosen recovery point.
+The operator supplies exact account and provider identities from the restricted incident record.
+The `erasure-recovery` profile reapplies them through the existing store inventory before processing starts.
+It fails closed until every request completes or the operator explicitly declares no later erasures.
+It creates no second decision journal and stores no manifest.
+
+The [restore procedure](../erasure-recovery.mdx) owns the manifest, sequence and retention requirements.
+
+### Running conversation copies
+
+Person erasure clears the answers of turns that could read work of the person, and the later answers built on them.
+For a turn without a complete record, it clears the copying tool results, later Hephaestus answers in those conversations, and answers in their child conversations.
+It clears the answers also after a tool result that the retention erased earlier.
+
+It also clears summaries and search results that could copy those words.
+The ledger reports each changed message to open conversations.
+A context change revokes a running turn's sandbox, so the attempt's next write is refused.
+Every server then drops the turn's partial answer, and each open stream receives a snapshot without it.
+
+Partial-answer writes and attempt completion share the erasure's locks, so a late callback cannot restore copied content.
+This includes an answer that used earlier context without another tool call.
+A turn started after erasure reads the erased sources.

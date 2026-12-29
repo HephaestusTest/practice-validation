@@ -1,0 +1,273 @@
+---
+title: Compatibility Policy
+description: What a Hephaestus version number promises — the public contract, upgrade guarantees, and support statement.
+page_type: reference
+---
+
+Hephaestus follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+This page defines what a version number promises to operators: the public contract, the upgrade guarantee and the supported releases.
+The [CHANGELOG](https://github.com/hephaestus-build/Hephaestus/blob/main/CHANGELOG.md) and
+[GitHub Releases](https://github.com/hephaestus-build/Hephaestus/releases) describe release contents.
+
+From 1.0.0-rc.31 or later, you can upgrade to any later release in one step.
+An upgrade that skips a release stops every role.
+An older release must upgrade to 1.0.0-rc.31 first ([Upgrade path](#upgrade-path)).
+
+## The public contract
+
+Semantic versioning applies to the surfaces an operator or API consumer depends on:
+
+| Surface                      | What is covered                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Database migration chain** | Liquibase applies changesets in changelog order. A newer release builds on the previous schema. Follow the [database migration instructions](#database-migrations) before an upgrade.                                                                                                                                                                                |
+| **Runtime prerequisites** | The minimum PostgreSQL major version and its required extensions. The minimum Kubernetes version and the required kernel features. The required outbound network destinations and external services. Adding or raising one is a breaking change. |
+| **REST API** | The methods and paths with `public` access in [Public REST operations](https://github.com/hephaestus-build/Hephaestus/blob/main/server/public-api-operations.json): the extension calls and the API operations documented in the admin and user guides. The [OpenAPI specification](https://github.com/hephaestus-build/Hephaestus/blob/main/server/openapi.yaml) defines their request and response shapes. The base path is `/api`. Error responses use the problem types in [API error handling](../contributor/api-error-handling). [Open enums](#open-enums) states what a client must accept. |
+| **Helm chart values** | The values of the Helm chart, and the key names that [Secret custody](./secret-custody) lists for `secret.name`. Removing or renaming a value, accepting less than before, or changing its meaning is a breaking change. A new optional value or a wider limit is a minor change. |
+| **Signed release** | The assets that [Release image lock](./release-image-lock.mdx) lists and the schema of the joint lock. The location of the chart, and the image names in [Docker image tags](#docker-image-tags). |
+| **Backups** | The pgBackRest stanza name of the bundled PostgreSQL, because an existing repository uses it. |
+| **Practice workflows** | The [workflow imports](./practice-scripts#the-script-api) and the [workflow program](/user/practice-files#the-folder). Removal of a public name or a change to the contract version is a breaking change. |
+| **Practice definitions and catalog** | The fields of a practice definition, its Applies when conditions, and the practice and group slugs of the catalog. A new field or condition is a minor change. A changed catalog practice reaches a workspace as an offer that an admin accepts. |
+| **Alert rules** | The alert names of the shipped rules, and the metrics that those rules read. |
+| **Provider connections** | The webhook routes that you registered at a provider, and the permissions of the GitHub App, the GitLab token and the Slack app. A new required permission is a breaking change. A minor release can ask for a permission only if its feature stays off, with a recorded reason, until you grant it. |
+| **Posted text** | The destinations in [Posted links](#posted-links), including their query parameters. The hidden `<!-- hephaestus…` markers in comments also keep their format. |
+
+CI enforces these rules from 1.0.0: see [Public contract gate](../contributor/ci-cd#public-contract-gate) and [API compatibility](../contributor/ci-cd#api-compatibility).
+
+The operation registry names each public operation's 1.0 caller.
+The build checks that the registry lists every operation in the packaged spec.
+An operation marked `reserved` is for a later 1.x release.
+Documented operator and automation calls also have a named caller in the registry.
+
+A limit that a release states can go in a minor release.
+[One GitLab instance for each install](./connect-gitlab#gitlab-instances-and-workspaces) is an example.
+
+Other surfaces can change in any release without notice:
+
+- Java and TypeScript internals.
+- The database schema itself, as distinct from the migration chain.
+- Environment variables and `hephaestus.*` properties. The chart sets them, so set chart values instead.
+- Operations without `public` access in [Public REST operations](https://github.com/hephaestus-build/Hephaestus/blob/main/server/public-api-operations.json), and the operation IDs and tags of OpenAPI.
+- UI layout, and web app routes that posted text does not link to. A moved route gets no redirect.
+- The wording of comment footers, email and notifications.
+- The workspace layout of a sandbox, the tool protocol, and the contents of the `agent` image. A custom sandbox image is not supported.
+- The interfaces between the server and its GitHub, GitLab, Slack and Outline adapters.
+- Metrics that no shipped alert rule reads, and log fields.
+
+### Discovery and browser routes
+
+`GET /.well-known/hephaestus.json` is part of the public contract.
+The web app host serves this document.
+The document contains these fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `apexOrigin` | String | Configured instance origin. It can be empty when unset. |
+| `version` | String | Application version. |
+| `oldestExtensionVersion` | String | Oldest Chrome extension version that the server supports. |
+
+These browser routes are also part of the contract, although OpenAPI does not list all of them:
+
+- `GET /api/auth/login`: start browser sign-in or link an identity.
+- `GET /api/login/oauth2/code/{registrationId}`: a login provider's registered callback.
+- `GET /api/oauth/callback/{kind}`: a workspace provider connection's registered callback.
+- `POST /api/auth/bootstrap-admin`: recover instance administration, with a signed-in session, CSRF protection, and the configured bootstrap token.
+
+The contract also covers the parameters of these routes:
+
+- Browser sign-in: `provider`, an optional `returnTo`, and `mode=link` to link an identity to the signed-in account.
+- Browser extension sign-in: `mode=client`, `provider`, `client_id`, `redirect_uri`, `code_challenge`, `code_challenge_method=S256` and `state`.
+  The handoff returns `code` and `state` to the extension, or `error` and `state`. `error=access_denied` means that the person declined.
+
+The bootstrap request body has a `token` field, as [Instance administration](./instance-admin#bootstrap-and-recovery) describes.
+
+The login callback and the connection callback are separate routes.
+Keep the callback URL registered at each provider when you upgrade.
+
+### Tenant keys
+
+- `/api/user/**` serves the signed-in account. No public path carries an account ID.
+- Every public workspace operation names its workspace by the slug in its path. A new public shape also names a workspace by its slug.
+- The workspace list holds team workspaces only, for all of 1.x. A personal space is outside the public contract.
+- A public workspace operation answers the slug of a personal space with the 404 of an unknown workspace.
+
+### Posted links
+
+The public contract covers these destinations for provider comments, Slack messages, and email:
+
+| Destination | Path on the instance |
+| --- | --- |
+| Home | `/` |
+| Workspace | `/w/<short name>` |
+| Feedback on work | `/w/<short name>/feedback/<item>` |
+| Conversation entry | `/w/<short name>/conversation?entry=<entry>` |
+| Workspace settings | `/w/<short name>/admin/settings` |
+| Workspace audit log | `/w/<short name>/admin/audit` |
+| Workspace integration | `/w/<short name>/admin/integrations/<scm, slack or outline>` |
+| Review details from the extension | `/w/<short name>/admin/practices/reviews/?itemId=<item>&detail=item:<item>` |
+| Instance product feedback | `/admin/feedback` |
+| Instance audit log | `/admin/audit` |
+| Your product feedback | `/product-feedback` |
+| Account settings | `/settings` |
+| Practice feedback on your work | `/settings#practice-feedback` |
+| Email unsubscribe confirmation | `/unsubscribe?token=<token>` |
+| One-click email unsubscribe | `POST /api/notifications/unsubscribe/<token>` |
+
+Each destination uses the instance host.
+The conversation path also works without `entry`.
+The `entry`, `token`, `itemId`, and `detail` query parameters retain their meaning.
+One-click unsubscribe requests send `List-Unsubscribe=One-Click` as form data.
+
+## Version numbers
+
+| Bump                | Meaning                                                                                                                                                                                                                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Major** (`X`.y.z) | You must act before or during the upgrade. Causes include required new, removed, or renamed chart values, manual or destructive migrations, and removed APIs. The release notes say what to do. [`MIGRATION.md`](https://github.com/hephaestus-build/Hephaestus/blob/main/MIGRATION.md) has the details. |
+| **Minor** (x.`Y`.z) | New functionality. The upgrade needs no action. It can include new *optional* chart values.                                                                                                                                                                                                              |
+| **Patch** (x.y.`Z`) | Bug and security fixes. The upgrade needs no action.                                                                                                                                                                                                                                                           |
+
+:::caution[CAUTION: Pre-1.0]
+Before 1.0.0, the table above does not apply.
+A [release candidate](#release-candidates-before-100) can require action.
+The release notes state the required action.
+This exception ends with the 1.0.0 release.
+
+Read the release notes, and test the upgrade in staging first.
+:::
+
+## Open enums
+
+A response enum of the REST API is open.
+A client must accept a value that it does not know, and must not fail on it.
+Thus, a new value in a response is a minor change.
+A new recorded reason is an example.
+
+The OpenAPI specification writes an open enum as a string with its known values in `examples`.
+Its description starts with "Extensible enum".
+A generated client then reads the value as a string, in every language.
+Removing a known value is a breaking change.
+
+A request enum stays closed: removing a value that a client can send is a breaking change.
+When a request uses an open enum, the server answers 400 for a value that it does not know.
+
+The observation outcomes and the problem severities are not open.
+The specification writes them as `enum`.
+A new outcome or severity is a major change, because it changes what an observation means.
+The [product vocabulary](/contributor/practice-feedback-language#observation-outcomes) defines them.
+
+## Missing values
+
+A response of the REST API leaves out a property that has no value.
+It does not send the property with `null`.
+A client treats an absent property and `null` the same, because an older server can still send `null`.
+A request can leave out an optional property, and `null` means the same as absent.
+
+## Database migrations
+
+The [migrate run mode](./runtime-roles#database-migrations) applies pending changesets, in order, before the server of a release starts.
+The release notes flag schema migrations.
+Before you start the target server, read the [migration guide](https://github.com/hephaestus-build/Hephaestus/blob/main/MIGRATION.md) entry of each release between yours and the target.
+An entry can require its own procedure before the server starts, such as a stopped upgrade.
+[Upgrade](./upgrade) gives the procedure.
+
+## Upgrade guarantee
+
+**From 1.0 onward, any 1.x can be upgraded to any later 1.y without intermediate releases.** Use the
+target release's Helm chart. Follow the [database migration instructions](#database-migrations) for its supported database baseline.
+Only the previous release can run beside a new schema.
+Thus, an upgrade that skips a release stops every role before the migration.
+
+**A release before 1.0.0-rc.31 cannot upgrade directly.** It upgrades to 1.0.0-rc.31 first.
+Fresh databases initialize automatically.
+
+<a id="upgrade-paths-to-10"></a>
+
+### Upgrade path
+
+An upgrade starts from the upgrade floor or a later release.
+The upgrade floor is 1.0.0-rc.31 until the 1.0.0 release.
+From the 1.0.0 release on, the upgrade floor is the last release candidate.
+
+| Installed release | Required path to the target release |
+| --- | --- |
+| Older than 1.0.0-rc.1 | Install 1.0.0-rc.1 with its [versioned upgrade instructions](https://github.com/hephaestus-build/Hephaestus/blob/v1.0.0-rc.1/docs/admin/upgrade-to-1-0.mdx). Then follow the next row. |
+| 1.0.0-rc.1 to 1.0.0-rc.25 | Upgrade to 1.0.0-rc.26 with its [versioned upgrade instructions](https://github.com/hephaestus-build/Hephaestus/blob/v1.0.0-rc.26/docs/admin/upgrade.mdx). Then follow the next row. |
+| 1.0.0-rc.26 to 1.0.0-rc.30 | Upgrade to 1.0.0-rc.31 with its [versioned upgrade instructions](https://github.com/hephaestus-build/Hephaestus/blob/v1.0.0-rc.31/docs/admin/upgrade.mdx). Then upgrade to the target release. |
+| 1.0.0-rc.31 or later | Follow the target release migration procedure. |
+
+The database history shows whether a database has reached the upgrade floor.
+The migration refuses an older database before it writes anything, and names the release to install.
+
+Released migrations remain immutable. CI checks fresh initialization and selected upgrade fixtures.
+It does not prove that every migration is safe for every existing production dataset. Data-affecting
+migrations still require review and a rehearsal against a restored backup. Take a database backup
+before upgrading. Downgrades are not supported.
+
+## Deprecation policy
+
+The release notes announce functionality to remove at least one minor release before its removal.
+That functionality continues to work until the removal release.
+After 1.0.0, removals occur only in major releases.
+
+## Supported deployment
+
+The Helm chart is the only supported deployment.
+A Kubernetes cluster and a single k3s host use the same chart.
+Docker Compose remains local development infrastructure only.
+
+The chart values and signed joint release lock are part of the [public contract](#the-public-contract).
+[ADR 0091](https://github.com/hephaestus-build/Hephaestus/blob/main/docs/decisions/0091-the-signed-helm-chart-is-the-only-supported-deployment-and-one-host-runs-it-on-k3s.md) records the deployment decision.
+
+## Support statement
+
+**Before 1.0.0, we support the latest release only. A release candidate counts.**
+[Support for 1.x](#support-for-1x) gives the rules for the 1.x releases.
+GitHub's "Latest" release can be an older release without support, because GitHub marks only a stable release as "Latest".
+
+The 0.95 releases are unsupported from 2026-11-21, and no 0.95 release gets a fix ([GHSA-m2vx-xxgf-3p79](https://github.com/hephaestus-build/Hephaestus/security/advisories/GHSA-m2vx-xxgf-3p79)).
+Upgrade to the latest 1.0.0 release candidate, or to 1.0.0 when it is released. From a release before 1.0.0-rc.31, follow [Upgrade path](#upgrade-path).
+
+Fixes ship as new releases on top of the current version. There are no backport branches.
+If you find a bug on an older version, upgrade to the latest release before you report it.
+
+### Release candidates before 1.0.0
+
+Until 1.0.0, Hephaestus publishes its releases as `1.0.0-rc.N` release candidates.
+Run the latest candidate, also in production.
+A `0.x`, `1.0.0-beta` or `1.0.0-preview` version [sorts below](https://semver.org/#spec-item-11) every candidate.
+A move to such a version is a downgrade, which Hephaestus does not support.
+
+- A release candidate is not feature-complete. Later candidates add features.
+- A feature that is not yet part of 1.0.0 ships switched off.
+- Each candidate has [signed images, provenance and SBOMs](./release-image-lock) that you can verify.
+- Each candidate passes an [upgrade test with seeded data](../contributor/database-migration#ci-validation) before publication.
+- The upgrade to the next candidate is a [stopped upgrade](./upgrade#stopped-schema-upgrades). A return to the previous candidate needs the backup from before the upgrade.
+- The compatibility promise of 1.x starts at 1.0.0.
+- The upgrade from the last candidate to 1.0.0 is one [stopped upgrade](./upgrade-to-1-0).
+
+### Support for 1.x
+
+From 1.0.0, these rules apply to the Helm chart, the only supported deployment ([Supported deployment](#supported-deployment)).
+
+The [upgrade guarantee](#upgrade-guarantee) lets you move from any 1.x to the latest 1.y.
+Thus, the latest 1.x release is the supported one, and fixes ship on it.
+From 1.0.0, a release candidate is not a supported release.
+
+When 2.0.0 is released, the last 1.x minor release gets security fixes for 12 months.
+It is the only older release that gets fixes.
+Those fixes ship as patch releases of that minor release.
+That minor release gets no new features and no other fixes.
+After the 12 months, 1.x is unsupported.
+
+## Docker image tags
+
+The application images (`server`, `agent`, `postgres`) under
+`ghcr.io/hephaestus-build/` are published with:
+
+| Tag             | Meaning                         | Stability                                                    |
+| --------------- | ------------------------------- | ------------------------------------------------------------ |
+| `X.Y.Z`         | Exact release                   | Human-readable label. Production uses the signed digest lock |
+| `X.Y`           | Latest patch of a stable minor release | Moves on every stable patch release                   |
+| `latest`        | Latest stable release           | Moves on every stable release. A release candidate does not move it |
+| `main`, `<sha>` | Unreleased development builds   | **Unsupported** — never deploy these                         |
+
+For digest-pinned release images, see [Release image lock](./release-image-lock.mdx).

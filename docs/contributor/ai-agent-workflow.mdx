@@ -1,0 +1,290 @@
+---
+title: Coding agents
+description: The configured coding agents, their workflow, and how to extend their instructions.
+---
+
+Three are configured here: **Claude Code**, **opencode** and **Codex**. All three read the same
+`AGENTS.md` files, so which one you use is your preference. CodeRabbit reviews pull requests as a
+GitHub App and needs nothing in the tree.
+
+Install the tool from its own documentation:
+
+- [Claude Code](https://code.claude.com/docs)
+- [opencode](https://opencode.ai/docs)
+- [Codex](https://developers.openai.com/codex)
+
+Sign in with your own account.
+Nothing in this repository carries a credential.
+No further configuration is necessary for these tools to read everything below.
+
+## How work moves
+
+```mermaid
+flowchart TD
+    accTitle: AI-assisted contribution workflow
+    accDescr: An agent implements and self-validates, you review the diff, land-pr opens the PR, and watch-pr hands CI failures to fix-ci and review comments to resolve-review until the PR is ready.
+    B[Agent implements] --> C{Tests of the change}
+    C -->|Fails| B
+    C -->|Passes| D[You read the diff]
+    D -->|Not right yet| B
+    D -->|Good| F([/land-pr])
+    F --> W([/watch-pr])
+    W --> H{CI green?}
+    H -->|No| I([/fix-ci])
+    I -->|Fixes and pushes| H
+    H -->|Yes| J{Review approved?}
+    J -->|Changes requested| K([/resolve-review])
+    K -->|Fixes, pushes, resolves| J
+    J -->|Approved, threads resolved| L[Ready: a maintainer merges]
+```
+
+`AGENTS.md` § Pull requests owns authorization.
+`/land-pr` is the normal publication workflow.
+After publication, `/watch-pr` waits for CI and review.
+It hands failures to `/fix-ci` and comments to `/resolve-review`, which push fixes to the same pull request under that authorization.
+It stops when the pull request is ready, and a maintainer merges it.
+
+Read the diff yourself.
+This is the review that matters.
+The gates prove that the tree is consistent, not that the change is correct.
+
+`AGENTS.md` § Verifying says which checks to run and when.
+Name the behavior that your change could break.
+Use specific evidence, such as:
+
+- The test file that covers it, instead of "run the tests".
+- A request against the endpoint that you added.
+- A query that confirms the stored row.
+- The logs after the change.
+
+## Context and handoffs
+
+For sustained parallel work, keep one current summary in a gitignored scratch directory:
+selected outcome, source revision, ownership, evidence links, blockers, and next action.
+Link detailed logs separately.
+Replace stale summaries rather than appending them.
+Each implementation has one owner and an exclusive worktree.
+Review changed scope independently on its final source, with concrete defects and residual risks.
+Use the parallel delivery protocol below for shared files and generation.
+
+## Long commands
+
+An agent harness stops a foreground command after about ten minutes.
+It also stops its own background tasks at a time limit, and a turn that ends on one may not resume.
+Thus, a long check or build can die without a result, or finish while nobody reads it.
+
+Start such a command as a job, and wait for it in bounded steps:
+
+```sh
+vp run job:start -- vp run verify
+vp run job:wait <id>
+```
+
+The job runs detached from the harness, so no time limit of the agent stops it.
+`job:wait` waits for up to nine minutes.
+It exits 0 when the command succeeded, 1 when it failed, and 75 when the command still runs.
+On 75, run `job:wait` again in the same turn.
+Do not end a turn while your own job runs.
+For a pull request's checks and reviews, use `/watch-pr` instead.
+
+## Git hook guard for Claude Code
+
+`.claude/settings.json` starts `scripts/claude-guard-git-hooks.ts` before each Bash command of Claude Code.
+The script refuses a command that skips the Git hooks, such as `--no-verify` or a `core.hooksPath` override.
+It tells the agent to fix the hook failure instead.
+`scripts/claude-guard-git-hooks.test.ts` lists the refused and the allowed commands.
+opencode and Codex read no Claude Code settings, so the guard does not cover them.
+
+## Parallel delivery protocol
+
+Parallel work stays parallel only when contributors avoid manufacturing shared diffs:
+
+1. **Reserve hot-file lanes at assignment time.** Only one in-flight PR can write each lane:
+   - `.github/workflows/**` and `.github/actions/**`.
+   - `vite.config.ts` with `scripts/ci-contract*.test.ts`.
+     The task graph and its contract keep these in step.
+   - Root `package.json` with `pnpm-lock.yaml`.
+   - `CHANGELOG.md` and `MIGRATION.md`, for release automation only.
+   - `webapp/src/api/**` with `extension/src/api/**` and `figma-plugin/src/api/**`.
+   - `server/application/src/main/resources/db/master.xml`.
+
+   Migration fragments remove `MIGRATION.md` from feature work.
+   Only release automation owns it.
+   Use `/gh-stack` for dependent changes.
+   Otherwise, do not make one PR wait for another.
+
+2. **Commit only regeneration caused by the change.** If OpenAPI, ERD, route-tree, or another generator
+   produces unrelated drift, stop and report it. One dedicated PR or the owning automation lands that
+   drift.
+   Feature branches do not each carry a copy.
+3. **Repair broken `main` once.** One queue-jumping hotfix owns the repair.
+   Feature branches neither duplicate it nor absorb it.
+4. **Let the merge queue integrate.** Branch from a freshly fetched `origin/main`.
+   The queue tests each PR merged onto the current `main`.
+   Thus, do not rebase a PR that you watch. The exceptions are a conflict, and a check that a newer base breaks.
+   `/watch-pr` stops when the PR is ready. A maintainer adds it to the queue.
+   A genuine dependency is a stack, not an informal waiting chain.
+
+The assignee releases a hot-file lane when the PR merges or the assignee abandons the edit.
+If two tasks need the same lane, explicitly split or sequence that part.
+Do not leave the predictable conflict for later.
+
+## Slash commands
+
+| Skill | Say | Does | Uses |
+|---|---|---|---|
+| `/land-pr` | Type it | Regenerates, tests, formats, commits only the task's paths, and opens a PR that leads with the problem | `/watch-pr` |
+| `/watch-pr` | "watch the PR", "babysit it" | Watches CI and review after a push, and stops when the PR is ready to merge | `/fix-ci`, `/resolve-review` |
+| `/fix-ci` | "fix CI" | Reads every failing check in one pass, fixes in dependency order, and pushes once | `/watch-pr` |
+| `/resolve-review` | "address the review" | Rates each finding, fixes or declines it, pushes once, replies, and resolves | `/watch-pr` |
+| `/modernize-pr` | "modernize", "take over #123" | Decides whether an old PR should still exist, then rebases it, or continues someone else's PR | `/land-pr`, `/watch-pr` |
+| `/gh-stack` | "stack this" | Creates and maintains stacked pull requests with the `gh stack` extension | |
+| `/component-docs` | (automatic) | Lists the components that Storybook documents, with their props and examples, so a change reuses them | |
+| `/write-stories` | (automatic) | Storybook's rules for the stories of each component that a change creates or changes | `/storybook-components` |
+| `/test-stories` | "test the stories" | Runs the story tests with their accessibility checks: `npx storybook tools test run` from `webapp/` | |
+| `/ui-review` | "show me the change" | Groups the stories that a change affects into a review on the local Storybook. The pull request's Storybook preview stays the review of record | `/test-stories` |
+| `/storybook-init`, `/storybook-setup`, `/storybook-upgrade` | Type it | Storybook's own setup and upgrade steps | |
+| `/storybook-components` | "grade this component" | This repository's rules on top of `/write-stories`: props, slots, the vocabulary registries, accessibility, traps and the grading rubric | |
+| `/web-design-guidelines` | "review the UI" | Accessibility and UX review against the Web Interface Guidelines | |
+| `/ui-sdk` | (automatic) | Builds and tests UI on UI SDK. Installed from the UI SDK release tag of the version in `webapp/package.json`, with `pnpm dlx skills add https://github.com/vercel-labs/ui/tree/<tag commit>/packages/core/skills/ui-sdk`. `skills-lock.json` pins that commit. | |
+| `/ui-sdk-write-code` | "write this the ui-sdk way" | Writes webapp code on UI SDK from its twin: the UI SDK docs page, then our closest component. Then it runs the webapp checks and reads the diff cold | `/ui-sdk-unslop`, `/ui-sdk-expert-review` |
+| `/ui-sdk-unslop` | "clean up this diff" | Removes generated-looking code from a webapp diff, such as comments that restate the code. Behavior stays the same | |
+| `/ui-sdk-expert-review` | "expert review" | Runs the React expert on the changed files in `webapp/src/` that import `@ui-sdk`, and gives one table of findings to fix now, later, or never | `ui-sdk-react-expert` |
+| `ui-sdk-react-expert` | "ask the React expert" | A Claude Code subagent in `.claude/agents/`. It answers React questions, and reviews a scope against the review checklist in `react-knowledge.md` | |
+
+The first six drive a contribution.
+
+The three `/ui-sdk-*` workflow skills and the React expert are adapted from the UI SDK repository, at the commit of the tag of the installed version.
+Each skill folder has a notice file with the Apache 2.0 attribution and the changes, for example `.claude/skills/ui-sdk-write-code/NOTICE.md`.
+A **(Hephaestus)** mark shows each part that we changed. All other text is the upstream text.
+They are not in `skills-lock.json`, because `skills install` and `skills update` would write the upstream text over our changes.
+The `metadata` block of each skill file records the source path and commit.
+
+When the UI SDK version in `webapp/package.json` changes, take the commit of its `@ui-sdk/core@<version>` tag.
+Then re-sync these four from that commit:
+
+1. `/ui-sdk`: run the `skills add` command in its row. `skills-lock.json` then pins the new commit.
+2. The three workflow skills: compare each upstream skill in `.agents/skills/` of the [UI SDK repository](https://github.com/vercel-labs/ui) at that commit with ours.
+   Carry each upstream change into the text without a mark, and keep the marked text.
+   Update the commit in the `metadata` block and in the notice file.
+3. The expert: carry upstream changes of the React expert ([agent](https://github.com/vercel-labs/ui/blob/main/.claude/agents/react-expert.md) and [expert](https://github.com/vercel-labs/ui/blob/main/.agents/experts/react/expert.md)) at that commit into `.claude/agents/ui-sdk-react-expert.md`.
+   Update the commit in its header comment.
+4. `react-knowledge.md`: replace it with the upstream [knowledge file](https://github.com/vercel-labs/ui/blob/main/.agents/experts/react/knowledge.md) at that commit, and update its source line.
+
+Then copy the three skill folders to `.agents/skills/`, without `references/`, and run `vp run gate:instructions`.
+
+Storybook's skills come from `storybook automigrate skills`.
+`skills-lock.json` pins them to the installed Storybook version, and `storybook upgrade` refreshes them.
+Do not edit them.
+Each one prints its full instructions from the installed Storybook (`npx storybook skills <name>`), so run them from `webapp/`.
+The root `AGENTS.md` section between the `storybook-skills` markers says when to use them.
+Storybook also updates that section on upgrade.
+
+Each lives in `.claude/skills/<name>/SKILL.md`.
+opencode [reads `.claude/skills/` alongside its own](https://opencode.ai/docs/skills/).
+`opencode debug skill` prints every skill with its resolved path.
+Thus, no skill needs a second copy for opencode.
+
+A *typed* `/name` is the exception.
+opencode resolves it only from `.opencode/commands/`.
+Each of these five commands has a file there whose entire body is `@.claude/skills/<name>/SKILL.md`.
+opencode [inlines a referenced file into the prompt](https://opencode.ai/docs/commands/).
+Thus, a pointer is sufficient.
+
+Codex shares no directory with the other two tools.
+It [scans `.agents/skills/`](https://developers.openai.com/codex/skills), never `.claude/skills/`.
+It has no repository-level slash commands.
+[`~/.codex/prompts/` is personal and uncommitted](https://developers.openai.com/codex/custom-prompts).
+OpenAI's guidance is to make a shared command a skill.
+
+Thus, the six contribution skills have copies in `.agents/skills/<name>/`.
+These are the five above and `/gh-stack`.
+Storybook's skills have copies there too, because their installer writes both directories.
+The three `/ui-sdk-*` workflow skills have copies there too, without `references/`.
+Each skill names those files by repository path, so the expert's decisions have one home.
+
+`gate:instructions` fails if a copy is missing or differs.
+`CODEX_SKILLS` in that script lists them.
+If Codex should have another skill, add its name and copy.
+
+`/ui-sdk`, `/storybook-components` and `/web-design-guidelines` intentionally have no mirrors.
+A Codex session that needs one reads it in `.claude/skills/`.
+
+A mirror also causes one `duplicate skill name` warning per skill in opencode's log.
+opencode reads both directories and sees the same name twice.
+
+`disable-model-invocation` makes `/land-pr` typed-only in Claude Code, because it publishes.
+The model starts the other skills when you say what the table shows, or when another skill hands over to them.
+opencode and Codex both ignore the field, so there it is an ordinary skill the model can reach on its own.
+
+## Instructions live in `AGENTS.md`, once
+
+| File               | Covers                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `AGENTS.md`        | The repository — layout, quality gates, generated artifacts, migrations, changesets     |
+| `webapp/AGENTS.md` | The SPA — component conventions, data fetching, role gating, vocabulary                 |
+| `server/AGENTS.md` | The Spring Boot server — build traps, the test tiers, API and security conventions |
+| `extension/AGENTS.md` | The Chrome extension — where things live, the credential boundary, provider slots |
+| `ios/AGENTS.md` | The iOS app in SwiftUI |
+| `android/AGENTS.md` | The Android app in Jetpack Compose |
+
+The tools read them differently.
+The file itself does not show these differences:
+
+- **opencode** reads `AGENTS.md` natively.
+  It reads the nested files through the `instructions` globs in `opencode.json`.
+  These load unconditionally, so an opencode session carries all of them.
+- **Codex** reads `AGENTS.md` from the repository root down to its launch directory.
+  It stops there.
+  Start it in `webapp/` to get the SPA guide.
+  If you start it at the root, it has only the root file.
+  It stops reading at 32 KiB and drops the rest without a warning.
+  Thus, the root file and each nested file together stay under 32 KiB.
+  Detail goes in the owning doc, such as `webapp/DESIGN.md`, with a pointer from the guide.
+- **Claude Code** reads `CLAUDE.md` and
+  [never `AGENTS.md`](https://code.claude.com/docs/en/memory#agents-md).
+  Thus, each `AGENTS.md` has a `CLAUDE.md` beside it with one import line: `@AGENTS.md`.
+  An import resolves against the file that holds it.
+  The same line therefore means a different file in each directory.
+  Claude loads a nested file the first time it reads a file anywhere in that tree.
+
+  Thus, a server-only session does not load the webapp guide.
+
+`vp run gate:instructions` fails in these cases:
+
+- No `CLAUDE.md` imports an `AGENTS.md`.
+- An `@` reference resolves to nothing.
+- An `instructions` entry matches no file.
+- A typed-only skill has no opencode command.
+- A Codex mirror differs from its source.
+- Two agent files have the same body.
+- Any of these files is a committed symlink.
+- The root `AGENTS.md` and a nested one together are larger than 32 KiB.
+- An `AGENTS.md` is not in the table above.
+- An agent file, contributor doc or README names a root `vp run` task that `vite.config.ts` does not define.
+
+Each failure explains itself.
+The gate compares bodies exactly.
+Thus, it detects a copy when someone makes it, not after the copies differ.
+
+### Adding a tree, or a skill
+
+1. Write `<dir>/AGENTS.md`.
+2. Add `<dir>/CLAUDE.md` with `@AGENTS.md`.
+3. Unless `*/AGENTS.md` already matches, add its own `opencode.json` `instructions` entry.
+4. Add a row to the table above.
+5. Run the gate.
+
+A skill is a directory under `.claude/skills/`.
+It needs a file in `.opencode/commands/` only if you mark it `disable-model-invocation`.
+
+After you open a file in a tree, use `/context` in Claude Code to confirm that its instructions loaded.
+It lists them under **Memory files**.
+The other two tools have no equivalent view.
+`opencode debug config` shows configured patterns, not their matched files.
+Thus, use the gate as the check for those tools.
+
+### When an agent ignores an instruction
+
+Confirm the instruction reached it before rewriting the instruction. An `AGENTS.md` in a tree the
+agent has not opened yet has not loaded.

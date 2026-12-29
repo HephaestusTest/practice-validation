@@ -1,0 +1,32 @@
+# Enforce LF line endings for all text files
+* text=auto eol=lf
+
+# Explicitly mark file types as text
+*.java text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.sh text eol=lf
+*.sql text eol=lf
+
+# Unified diff context adds a space before the upstream source's indentation.
+patches/*.patch whitespace=-space-before-tab
+
+# Generated files. GitHub collapses them in diffs and leaves them out of language statistics.
+# server/openapi.yaml and server/agent-gateway.yaml are generated too, but they stay expanded: reviewers read the
+# wire contracts there.
+webapp/src/api/** linguist-generated=true
+extension/src/api/** linguist-generated=true
+figma-plugin/src/api/** linguist-generated=true
+webapp/src/routeTree.gen.ts linguist-generated=true
+docs/contributor/erd/** linguist-generated=true
+scripts/kubernetes-schemas/** linguist-generated=true
+docs/admin/configuration-reference.mdx linguist-generated=true

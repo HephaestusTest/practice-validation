@@ -1,0 +1,181 @@
+---
+title: Use an external PostgreSQL
+description: Set up the database roles on your own PostgreSQL, and connect the release to it.
+page_type: how-to
+---
+
+By default, the chart runs its own PostgreSQL.
+Use this procedure to run the release against a PostgreSQL server that you operate.
+[Database roles](./helm-chart#database-roles) describes each role that the release uses.
+
+## Before you start
+
+- PostgreSQL 19 or 18. Hephaestus 1.0.0 requires PostgreSQL 19, so upgrade an 18 server before that release.
+- The extensions `pg_partman`, `citext` and `btree_gist` on the server. The migrations create them in the database.
+  `citext` and `btree_gist` come with PostgreSQL. `pg_partman` is a separate package. On a managed service, check its list of extensions.
+- `wal_compression = lz4`, or `zstd`, on the server, as the bundled PostgreSQL sets it.
+  Without it, a streamed answer writes about 1.5 times more write-ahead log. Most of that log is full-page images of index pages.
+- `psql` 15 or later, and Perl with the module `Digest::SHA`, on the computer that runs the script below ([Database roles](./helm-chart#database-roles)).
+- An empty database for Hephaestus, `hephaestus` by default (`postgresql.database`). Create it as the administrator of your PostgreSQL:
+
+  ```sql
+  CREATE DATABASE hephaestus;
+  ```
+
+## Set up the database roles
+
+The chart never gets the administrator login of your PostgreSQL, so you set up the roles yourself.
+Do this before the first install, after each change of their passwords, and after each update of the server's extensions.
+
+1. Get the folder `files/` from the verified chart of the release, as [Verify the release chart](./kubernetes#verify-the-release-chart) describes.
+2. Generate a password for each role:
+
+   ```bash
+   export DATABASE_OWNER_PASSWORD="$(openssl rand -hex 24)"
+   export DATABASE_APP_PASSWORD="$(openssl rand -hex 24)"
+   ```
+
+3. Run the script as an administrator of your PostgreSQL, with the Hephaestus database.
+   It reads the two exported passwords and sends PostgreSQL only their verifiers:
+
+   ```bash
+   sh "chart-$VERSION/hephaestus/files/database-roles.sh" \
+     "host=<host> dbname=hephaestus user=<administrator> sslmode=verify-full"
+   ```
+
+4. Put both passwords in the Secret, as [Create the Secret](./kubernetes#create-the-secret) describes with `--external-database`.
+
+The administrator can be a superuser or a role with `CREATEROLE` and `CREATEDB`, as a managed PostgreSQL service gives:
+
+- It must own the Hephaestus database, or be a member of its owner.
+- If the roles exist, it must have created them, or have the `ADMIN` option on them.
+- The file makes it a member of `hephaestus_owner`, with `INHERIT` and `SET`.
+  It can then give the database and the objects to that role.
+  The administrator can also act as `hephaestus_owner`, and the row-level security of its tables does not apply to it.
+
+Only a superuser may change the settings that `database-quiet.sql` turns off.
+For each setting that the administrator may not change, the file checks the value that applies:
+
+- If `pg_stat_statements.track_utility` is `on`, or `log_statement` is not `none`, the file stops.
+- If `log_min_duration_statement` or `log_min_duration_sample` is not `-1`, the file stops.
+- If `log_transaction_sample_rate` is not `0`, the file stops.
+- If `log_min_error_statement` is not `panic`, the file continues with a warning.
+  Then a statement of the run that fails writes its verifier to the server log.
+
+Before you run the files, set these values for the administrator at the service:
+
+- `pg_stat_statements.track_utility = off`
+- `log_statement = none`
+- `log_min_duration_statement = -1` and `log_min_duration_sample = -1`
+- `log_transaction_sample_rate = 0`
+- `log_min_error_statement = panic`
+
+Run the script of the chart as the steps above show, and do not copy the statements of its files.
+The comments of `database-roles.sql` tell what each step does and why.
+
+Do not give either role more privileges.
+The migrations need no superuser: `citext` and `btree_gist` are trusted extensions, and `pg_partman` needs only the owner of the database.
+
+## Connect the release
+
+1. Create the [PostgreSQL TLS Secret](./kubernetes#postgresql-tls-secret) with only `ca.crt`, the CA that signed the server certificate.
+2. Add these values to your values file:
+
+   ```yaml title="values.yaml"
+   postgresql:
+     bundled: false
+     external:
+       host: postgresql.example.internal
+       port: 5432
+       cidr: 10.20.30.40/32
+     tls:
+       existingSecret: hephaestus-postgresql-tls
+   ```
+
+   Set `host` to the name in the server certificate.
+   Set `cidr` to the address range of the database. The network policy of the server opens only this range on `port`.
+
+3. Install or upgrade the release.
+
+The chart connects with `sslmode=verify-full`.
+It has no setting for a connection without TLS or without certificate verification.
+
+Helm does not check the connection limit of your server.
+[Database connections](./sizing#database-connections) gives the clients that a release needs, and what your server must add to them.
+
+A connection pooler between the release and the database must use session pooling.
+The server holds `LISTEN` sessions, session advisory locks and server-side prepared statements, and transaction pooling cannot keep them.
+
+## Supported topology
+
+Hephaestus supports one primary with one synchronous standby.
+Set `synchronous_commit = on` and name the standby in `synchronous_standby_names`.
+Then a commit that the server saw is also on the standby, and survives a failover.
+
+While the database is unavailable, the server fails closed:
+
+- A provider event that the server cannot store gets HTTP 503.
+  Slack delivers it again, and Hephaestus asks GitHub to deliver it again.
+  For GitLab and Outline, see [Which providers deliver again](./webhook-ingestion-operations#which-providers-deliver-again).
+- No new outbox write starts, because its record cannot commit.
+  A write that may have reached a provider before the loss is not simply sent again.
+  It is read back, repeated only where a repeat changes nothing, or ends uncertain.
+  The outbox rules name each kind's outcome: see [Read back or send at most once](/contributor/outbox#read-back-or-send-at-most-once).
+- The leases of outbox writes and agent runs run out on the database clock.
+  Then another server takes the work, and a late result of the first server changes nothing.
+- When the connection comes back, each server looks at the queued work again. A lost notification does not delay it.
+
+These limits apply:
+
+- Do not cancel the server's queries while the standby is behind.
+  For example, do not use `pg_cancel_backend`, or a pooler that cancels slow queries.
+  A cancel ends a commit's wait for the standby. The commit then stays on the primary, and the standby may not have it.
+- While the standby is down, commits wait, so no new outbox write starts.
+  A write whose record committed earlier can still reach the provider.
+- An asynchronous replica can lose commits in a failover. If you promote one, follow [Recover the live installation](./backup-restore#recover-the-live-installation) from step 1.
+  Skip step 4, which restores the volume and replays the WAL.
+  That procedure and the pages it links run SQL in the bundled PostgreSQL Pod.
+  Run that SQL with your own database client, against the promoted primary.
+  The server cannot detect the loss of commits.
+  Keep all other servers stopped while you run the `erasure-recovery` profile in step 7.
+  After the replay, it raises the restore barrier and turns on silent mode before normal service starts.
+  Provider writes between the promotion and the stop can repeat.
+
+The bundled PostgreSQL of the chart runs one server without a standby.
+
+## Use a hybrid key exchange [#hybrid-key-exchange]
+
+Optional: do these steps to protect recorded database traffic against a future quantum computer.
+[Post-quantum key exchange](./threat-model#post-quantum-key-exchange) states which connections use a hybrid key exchange.
+
+1. Check that your PostgreSQL server uses OpenSSL 3.5 or later.
+   For a managed service, ask the provider.
+   An earlier OpenSSL does not know the hybrid group, and PostgreSQL then does not start again after a restart.
+2. Set `ssl_groups` on your PostgreSQL server:
+
+   ```ini title="postgresql.conf"
+   ssl_groups = 'X25519MLKEM768:X25519:prime256v1'
+   ```
+
+   The classical groups stay for clients that do not offer the hybrid group.
+
+3. Reload the configuration:
+
+   ```sql
+   SELECT pg_reload_conf();
+   ```
+
+4. Check the endpoint from a computer with OpenSSL 3.5 or later:
+
+   ```bash
+   openssl s_client -starttls postgres -connect <host>:5432 -groups X25519MLKEM768 -brief </dev/null
+   ```
+
+   A hybrid server prints `Negotiated TLS1.3 group: X25519MLKEM768`.
+
+The Hephaestus server offers the hybrid group without a chart setting.
+
+## Check that it worked
+
+1. Read the log of the migration Job of the revision. It logs `Database migration completed`.
+2. Run `kubectl --namespace hephaestus rollout status deployment/hephaestus-server`. The server becomes ready.

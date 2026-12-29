@@ -1,0 +1,18 @@
+# A disposable cluster on one workstation. Bundled PostgreSQL, small volumes, no sandboxes.
+deploymentEnvironment: dev
+config:
+  releaseCheckEnabled: false
+postgresql:
+  persistence:
+    size: 5Gi
+  resources:
+    requests: { cpu: 100m, ephemeral-storage: 128Mi }
+    limits: { cpu: "1", ephemeral-storage: 512Mi }
+server:
+  gitCache:
+    sizeLimit: 5Gi
+    # Small test repositories.
+    snapshotLimit: 384Mi
+  resources:
+    requests: { cpu: 250m, memory: 3Gi, ephemeral-storage: 256Mi }
+    limits: { cpu: "2", memory: 3Gi, ephemeral-storage: 6Gi }

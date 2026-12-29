@@ -1,0 +1,140 @@
+---
+title: First steps
+description: Configure the login provider and the first admin, sign in, connect GitHub and an AI provider, check the instance, and run the first practice review.
+page_type: tutorial
+---
+
+At the end of this tutorial, your instance has a first admin and a workspace with GitHub data.
+You can read the first practice review and its withheld feedback.
+Do stages 1 and 2 before you install: the install pages tell you when.
+After the install, all three install paths continue at stage 3.
+
+## Before you start
+
+- The host name of the instance.
+- A GitHub organization in which you can create and install apps.
+- An account at an AI provider, with an API key.
+- For stage 3 and later, an installed instance: [on one host](./k3s), [on a Kubernetes cluster](./kubernetes), or [on a managed cluster](./managed-cluster).
+
+This tutorial uses GitHub for sign-in and for repository data.
+For GitLab, see [Connect GitLab](./connect-gitlab).
+
+## 1. Configure a login provider
+
+GitHub sign-in needs a plain **OAuth App**.
+This is *not* the GitHub App for data access, which stage 4 creates.
+Without a login provider, the instance starts but shows **no sign-in button**.
+
+1. Open [github.com/settings/developers](https://github.com/settings/developers), or the same settings of your organization.
+2. Select **New OAuth App**.
+3. Set **Homepage URL** to `https://<your hostname>`.
+4. Set **Authorization callback URL** to `https://<your hostname>/api/login/oauth2/code/github`.
+   The URL must include `/api` and have no trailing slash.
+5. If the GitHub settings page offers an image upload, use [`external-app-icon-1024.png`](/img/brand/external-app-icon-1024.png) as the application logo.
+6. Create a client secret.
+7. Give the client ID and the client secret to the install:
+   - On one host, the installer asks for both.
+   - On a Kubernetes cluster, set the client ID as `config.github.oauthClientId` in `site.yaml`. Put the client secret in the [Secret](./kubernetes#create-the-secret) as `GITHUB_OAUTH_CLIENT_SECRET`.
+
+For [Figma sign-in](./configuration-readiness#link-a-figma-account) as the first provider, set both `config.figma.oauthClientId` and `config.figma.allowAccountCreation: true` in the Helm values.
+The one-host installer still needs GitHub when it creates a new `site.yaml`.
+
+## 2. Name the first admin
+
+The admin UI requires admin access, so the **first instance admin comes from the install values**, not from the UI.
+
+1. On one host, give the installer your GitHub login when it asks. It writes your numeric GitHub user ID into the admin list.
+2. On a Kubernetes cluster, set `config.auth.bootstrapAdmins: ["github:1234567"]` in `site.yaml` before the first start.
+   Use your numeric GitHub user ID, from `https://api.github.com/users/<login>`.
+   On public github.com, another person can take an abandoned login, but never a numeric ID.
+
+Add one item for each admin, as `<provider>:<numeric-id>` or `<provider>:@<username>`.
+For Figma, use `figma:<user-id>`. A Figma handle cannot grant admin access.
+Hephaestus makes each listed person an instance admin when they sign in.
+It never removes the admin role from a person.
+
+To add an admin later, change `config.auth.bootstrapAdmins` in `site.yaml`.
+Then run the installer again on one host, or `helm upgrade --install` with your values on a cluster.
+For the break-glass bootstrap token, see [Instance administration](./instance-admin#bootstrap-and-recovery).
+
+## 3. Sign in
+
+1. Open `https://<your hostname>`.
+   The login page shows **Continue with GitHub**.
+2. Sign in as the bootstrap admin.
+   You see the instance-admin navigation.
+
+## 4. Connect repository data
+
+Sign-in alone syncs nothing.
+A **GitHub App** reads the repositories, receives their webhooks, and posts feedback with its own identity.
+
+1. Read the webhook secret of the instance from the release Secret.
+   On one host, run `export KUBECONFIG=~/hephaestus/kubeconfig` first:
+
+   ```bash
+   kubectl --namespace hephaestus get secret hephaestus-app -o jsonpath='{.data.GITHUB_WEBHOOK_SECRET}' | base64 -d
+   ```
+
+2. Create the GitHub App, as [GitHub App mode](./github-integration#github-app-mode) describes.
+   Its webhook URL is `https://<your hostname>/webhooks/github`, and its webhook secret is the value from step 1.
+3. Install the App on your organization, and set its chart values and Secret keys, as [Install and configure](./github-integration#install-and-configure) describes.
+4. Open **Instance administration → GitHub installations**.
+5. Select **Adopt** for the installation.
+   Hephaestus creates the workspace with you as its owner and starts the first sync.
+
+## 5. Check the instance
+
+1. Open **Instance administration → Overview**.
+2. Read the **Configuration readiness** card.
+   Each item under **Action required** needs a change and links to its section in [Configuration readiness](./configuration-readiness).
+   **Not configured** lists optional settings that you have not set, such as email. Leave them until you want them.
+   The card never shows the value of a setting.
+3. Correct each item under **Action required**.
+   The card then reads **Every check that applies to this instance passes.**
+4. In the settings of your GitHub App at GitHub, open **Advanced → Recent deliveries**.
+   The latest deliveries show the response `202`.
+   If the list is empty, open a pull request in a repository of the installation.
+   [Failed GitHub deliveries](./webhook-ingestion-operations#failed-github-deliveries) helps with another response.
+5. Optional: if you scrape metrics, check that Prometheus shows the target of each server Pod as up.
+   [Scrape metrics](./monitoring#scrape-metrics) gives the scrape configuration and `networkPolicy.metrics`.
+
+## 6. Connect an AI provider
+
+Practice reviews need sandboxes.
+The one-host install, `small.yaml` and `cluster.yaml` turn them on. `dev.yaml` runs no practice reviews.
+
+1. Connect the provider, then price, enable, and share a model, as [Connect an AI provider](./ai-providers) describes.
+2. As a workspace admin, assign the model to **Practice reviews** on the **AI models** page of the workspace.
+   The row shows the model and does not read **Not ready**.
+
+## 7. Run the first practice review
+
+A new instance starts in **Silent mode**.
+Sync and reviews can run while silent mode blocks feedback on the work.
+
+1. In the workspace, open **Administration → Practices → Practice setup**.
+   A new workspace starts with every practice that the [practice catalog](./practice-catalog) includes.
+   All of them are active.
+   After you turn on practice reviews, Hephaestus reviews work against each of them, except those that people review.
+   Delete the practices that you do not want before the first review, as [Delete a practice](/user/practices#delete-a-practice) describes.
+2. Under **Administration → Practices**, open **Review settings**.
+3. Under **Workspace default**, set **Feedback mode** to **Automatic**.
+   Work copies are off until you turn on **Post on the work**.
+   Turn them on only for the first post after you turn off silent mode.
+4. Open **Automated review**, and turn on **Start practice reviews**.
+   You can turn it on when the model that you assigned in [Connect an AI provider](#6-connect-an-ai-provider) is ready.
+5. Turn on **Start requested reviews**. Follow [Turn on practice reviews](/user/practice-reviews#turn-on-practice-reviews) to tell the members first and to save the settings.
+6. From **Activity**, [request a review](/user/activity#request-a-review) on your own open, ready pull request in a controlled repository.
+   Use one with a known problem that the practice checks.
+7. When the review finishes, decide how you continue.
+   If other people will use the instance, first do [Prepare an instance for production](./go-live-checklist). Its last stage turns off silent mode.
+   For a trial, follow [Prove silence, then turn off silent mode](./silent-deployment).
+   It shows where you check the review and the withheld feedback, and how you verify the first post.
+
+## Next steps
+
+- [Connect GitLab](./connect-gitlab), [Connect Slack](./connect-slack), [Connect Outline](./connect-outline), or [Set up email](./set-up-email).
+- [Publish the legal pages](./legal-pages): a public instance needs its own imprint and privacy notice before it admits users.
+- [Set up the Chrome extension](./browser-extension): show practice reviews on GitHub or GitLab work pages.
+- [Practice reviews and feedback mode](/user/practice-reviews): widen review scope or raise the feedback mode.

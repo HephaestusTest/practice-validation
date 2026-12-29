@@ -1,0 +1,115 @@
+---
+title: Sign in with OpenID Connect
+description: Register a client at an OpenID Connect provider, such as a university single sign-on, and add it as a sign-in provider.
+page_type: how-to
+---
+
+Add an OpenID Connect (OIDC) provider, such as a university or company single sign-on, so that people sign in with it.
+The sign-in page then offers **Continue with** the display name that you give the provider, for example **Continue with TUM Login**.
+The existing sign-in options stay.
+
+Hephaestus is not an identity server here. It sends people to the provider, then reads the provider's discovery document and validates the ID token that the provider returns.
+
+## Before you start
+
+- An installed instance that serves its host over HTTPS ([Install on Kubernetes](./kubernetes)).
+- Every server of the instance runs the release that adds OIDC sign-in. See [Upgrade](#upgrade).
+- The issuer of the provider, such as `https://login.example.org/realms/example`. Hephaestus reads `<issuer>/.well-known/openid-configuration`, and the document must name the same issuer.
+- The issuer, its authorization endpoint, its token endpoint and its key set on a public HTTPS address. A provider on a private network needs the Git provider list, `hephaestus.scm.egress.private-hosts`, as [Admit a Git provider on a private network](./private-network#admit-a-git-provider-on-a-private-network) describes.
+- The instance admin role, and a recent sign-in.
+- An operator of the provider whom you trust with every account that uses it, as [Attacker assumptions](./threat-model#attacker-assumptions) explains.
+
+## Register the client at the provider
+
+Ask the provider's administrator for a client with these values:
+
+| Setting | Value |
+| --- | --- |
+| Client type | Confidential, with a client secret |
+| Client authentication | `client_secret_basic` |
+| Flow | Authorization code with PKCE `S256`. No implicit or password grant. |
+| Redirect URI | `https://<host>/api/login/oauth2/code/<registration-id>`, exactly, with no wildcard |
+| Scopes | `openid profile email` |
+| ID token claims | `sub`, and if possible `name`, `email` and `email_verified` |
+| Signature | RS256, ES256 or PS256 |
+
+- `<registration-id>` is the ID that you give the provider in Hephaestus, such as `tum`. You cannot change it later.
+- Hephaestus reads the claims from the ID token only. It calls no userinfo endpoint.
+  - The account's name comes from `name`, then `preferred_username`. Without either claim, the name is `user-<sub>`.
+  - Without `email` in the ID token, the account has no email address.
+- Ask whether `sub` stays the same for a person. Hephaestus keys each person on the issuer and `sub`. If `sub` changes, the person gets a new account. A provider that gives each client its own `sub` keeps it stable for this client, but a new client ID changes every `sub`.
+- Receive the client secret through a secret channel, never in a chat.
+
+## Add the login provider
+
+1. Open **Instance administration → Sign-in providers**, and select **Add provider**.
+2. Set **Provider type** to **OpenID Connect (single sign-on)**.
+3. Enter the **Registration ID**, such as `tum`, and the **Display name**, such as `TUM Login`.
+4. Enter the **Issuer URL**.
+5. Enter the client ID and the client secret.
+6. Leave **Scopes** blank to use `openid profile email`. Scopes must contain `openid`.
+7. To record an identifier at sign-in, enter the exact ID token claim name in **Identifier claim**, for example `uid`.
+8. Select **Add provider**.
+
+Hephaestus reads the discovery document before it saves the provider. If it cannot read the document, or the document names another issuer or an endpoint that is not HTTPS, it saves nothing and shows the reason.
+
+Use an identifier that only the provider can set. Add any scopes that the provider needs to include the claim in the ID token.
+
+- The value must be text, or a JSON integer from −9223372036854775808 to 9223372036854775807 written without a decimal point or exponent. Hephaestus clears any other value, such as `123.0` or `1e3`. Ask the provider to send other identifiers as text.
+- Hephaestus refuses `sub`, the email claims, the standard profile claims such as `name` or `phone_number`, and the claims that describe the token. A person can often edit their own profile claims.
+- Hephaestus accepts `preferred_username`. Use it only if people cannot change it at the provider.
+- A provider that already uses a claim that Hephaestus now refuses keeps it until you change or clear **Identifier claim**.
+
+Hephaestus updates the identifier at each sign-in and clears it if the claim is missing or invalid.
+If you change or clear **Identifier claim**, Hephaestus clears every stored identifier of the provider. Each person's next sign-in records it again.
+
+You cannot change the issuer of a saved provider. Each person's account is keyed on it. For another issuer, add another provider.
+
+### Add it from the Helm chart instead
+
+On Kubernetes, the server can add the provider at its first start, with no admin sign-in. The chart cannot set **Identifier claim**: set it in **Instance administration → Sign-in providers** after the first start. The registration ID is the key under `config.auth.oidcProviders`. It starts with a lowercase letter and has 2 to 31 lowercase letters and digits, with no hyphen, because it becomes part of an environment variable name.
+
+```yaml
+config:
+  auth:
+    oidcProviders:
+      tum:
+        issuer: https://login.example.org/realms/example
+        clientId: hephaestus
+        displayName: TUM Login
+```
+
+1. Put the client secret in the [Secret](./kubernetes#create-the-secret) under the key `OIDC_<ID>_CLIENT_SECRET`, such as `OIDC_TUM_CLIENT_SECRET`. A server without that key does not start.
+2. Upgrade the release.
+
+The server adds the provider only when no provider with that registration ID exists. After it adds the provider, a change of these values has no effect.
+
+- Edit the display name, the client ID or the client secret in **Instance administration → Sign-in providers**.
+- You cannot change the issuer. If the issuer is wrong, add an entry with a new registration ID and the correct issuer, and register its redirect URI at the provider.
+- To remove a provider, remove its entry from your values before you delete it. Otherwise the next start adds it again.
+- Before you disable or delete a provider, check [how many accounts sign in only with it](./instance-admin#sign-in-providers).
+
+The server does not read the discovery document when it adds the provider. If it cannot read the document later, the sign-in page does not show the button, and the server log names the issuer with `auth.oidc`. If the server refuses the issuer address itself, it adds nothing and logs `auth.login-provider: NOT seeding`.
+
+## Check that it worked
+
+1. Open the sign-in page in a private browser window.
+2. Check that it shows **Continue with** the display name of the provider.
+3. Sign in with a test account of the provider.
+4. Open **User settings → Connected accounts**, and check that the provider is listed.
+
+If the button is missing, Hephaestus could not read the discovery document. The server log names the issuer with `auth.oidc`.
+
+## What people see
+
+- A person who signs in with the provider for the first time gets a new account. Hephaestus never joins two accounts by email.
+- A person who already has an account signs in as before, then connects the provider under **User settings → Connected accounts**. The sign-in page says so.
+- A person can disconnect the provider in the same place, unless it is their only sign-in method.
+- A first sign-in gives no workspace membership.
+
+## Upgrade
+
+The release before the one that adds OIDC sign-in reads OIDC providers and does not offer them.
+Add the provider after every server runs the new release.
+
+If you roll back to the release before, sessions and accounts stay. The sign-in page does not offer the provider, and a person whose only sign-in method is the provider cannot start a new sign-in until you upgrade again.

@@ -1,0 +1,31 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/shadcn.css";
+@import "fumadocs-ui/css/preset.css";
+/* The web app's palette, radius and dark mode: one file for the product and its docs (ADR 0111). */
+@import "../../../webapp/src/styles/theme-tokens.css";
+
+/* The docs accent is the app's ember for words, as the app uses it for links and the active item. */
+:root,
+.dark {
+	--color-fd-primary: var(--highlight);
+	--color-fd-primary-foreground: var(--highlight-foreground);
+}
+
+body {
+	font-family: var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+}
+
+html {
+	scrollbar-gutter: stable;
+}
+
+/* The link colour is close to the text colour, so a link in a paragraph is underlined (WCAG 1.4.1).
+   Pages made of MDX get the same from the theme's prose styles. */
+@layer base {
+	p a {
+		text-decoration-line: underline;
+		text-underline-offset: 3.5px;
+	}
+}

@@ -1,0 +1,66 @@
+import { cn } from "cn";
+import { definitionFor } from "@/components/patterns/status/status-def";
+
+import {
+	UNKNOWN_MODEL_PURPOSE_DEF,
+	MODEL_PURPOSE_DEFS,
+	type ModelPurpose,
+} from "./model-purpose-defs";
+
+const TILE = {
+	sm: "size-5 rounded-sm",
+	md: "size-8 rounded-md",
+};
+
+const GLYPH = { sm: "size-3.5", md: "size-4" };
+
+export interface ModelKindMarkProps {
+	purpose: ModelPurpose;
+	size?: keyof typeof TILE;
+	/**
+	 * `visible` writes the kind's name beside the tile, in the surrounding text style. `sr-only`
+	 * keeps the name for a screen reader alone, where the tile stands by itself in a cell or beside
+	 * a heading that names the kind already.
+	 */
+	label?: "visible" | "sr-only" | "none";
+	/**
+	 * The words in place of the kind's title, where the mark names a model rather than a purpose,
+	 * such as "Review model" in a script's needs.
+	 */
+	name?: string;
+	className?: string;
+}
+
+// Keep the tile neutral: a tinted ground identifies a practice group, not a model kind.
+export function ModelKindMark({
+	purpose,
+	size = "sm",
+	label = "visible",
+	name,
+	className,
+}: ModelKindMarkProps) {
+	const {
+		title,
+		icon: Icon,
+		tone,
+	} = definitionFor(MODEL_PURPOSE_DEFS, purpose, UNKNOWN_MODEL_PURPOSE_DEF);
+	return (
+		<span className={cn("inline-flex min-w-0 items-center gap-2", className)}>
+			<span
+				aria-hidden="true"
+				className={cn(
+					"inline-flex shrink-0 items-center justify-center bg-muted",
+					TILE[size],
+					tone,
+				)}
+			>
+				<Icon className={GLYPH[size]} />
+			</span>
+			{label !== "none" && (
+				<span className={label === "sr-only" ? "sr-only" : "min-w-0 truncate"}>
+					{name ?? title}
+				</span>
+			)}
+		</span>
+	);
+}

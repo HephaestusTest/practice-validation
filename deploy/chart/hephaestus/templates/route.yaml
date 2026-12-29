@@ -1,0 +1,43 @@
+{{- /*
+The platform owns the Gateway API resources, the controller, the Gateway, its TLS certificate and
+the HTTP to HTTPS redirect. The server answers every path and sends every security header, HSTS
+included (SecurityHeaders, ADR 0100), so no rule adds a filter or rewrites a path.
+*/}}
+{{- $parentRefs := .Values.route.parentRefs }}
+{{- if eq (len $parentRefs) 0 }}
+{{- fail "route.parentRefs is required: name the Gateway that the platform operates." }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "hephaestus.name" (dict "root" . "component" "route") }}
+  labels:
+    {{- include "hephaestus.labels" (dict "root" . "component" "route") | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml $parentRefs | nindent 4 }}
+  hostnames:
+    - {{ .Values.host | quote }}
+  # The most specific match wins, so the order below is for the reader only.
+  rules:
+    # The conversation live stream under /api stays open far longer than one request. Zero
+    # asks the controller to disable each deadline; a controller that cannot may use its longest
+    # value instead. Both are set because either one alone leaves the other to the implementation.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      timeouts:
+        request: 0s
+        backendRequest: 0s
+      backendRefs:
+        - name: {{ include "hephaestus.name" (dict "root" . "component" "server") }}
+          port: 8080
+    # Every other path: the web app, the provider webhooks and the documents under /.well-known.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "hephaestus.name" (dict "root" . "component" "server") }}
+          port: 8080
